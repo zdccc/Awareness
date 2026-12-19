@@ -1,0 +1,50 @@
+{
+  "components": [
+    "component"
+  ],
+  "customer": [
+    "source",
+    "component"
+  ],
+  "care": [
+    "agent",
+    "process"
+  ],
+  "risk": [
+    "source",
+    "component",
+    "process"
+  ],
+  "response": [
+    "process"
+  ],
+  "release": [
+    "source",
+    "process",
+    "agent"
+  ],
+  "wiki": [
+    "source",
+    "process",
+    "agent"
+  ],
+  "kb": [
+    "source",
+    "process",
+    "agent"
+  ],
+  "issue": [
+    "source",
+    "process",
+    "agent"
+  ],
+  "report": [
+    "source",
+    "process",
+    "agent"
+  ],
+  "materials": [
+    "source",
+    "process"
+  ]
+}

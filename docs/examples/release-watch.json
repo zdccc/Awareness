@@ -1,0 +1,89 @@
+{
+  "kind": "application",
+  "apiVersion": 1,
+  "id": "release-watch",
+  "title": "版本复核",
+  "version": "1.1.0",
+  "triggers": [
+    {
+      "event": {
+        "plugin": "devops",
+        "version": "1.0.0",
+        "port": "approved",
+        "contract": "devops.approved.v1"
+      },
+      "workflow": "review"
+    }
+  ],
+  "workflows": [
+    {
+      "id": "review",
+      "routing": {
+        "rules": [
+          {
+            "id": "mandatory",
+            "all": [
+              {
+                "path": ["target", "service"],
+                "op": "in",
+                "value": ["s2", "s4"]
+              }
+            ],
+            "then": "request"
+          },
+          {
+            "id": "out-of-scope",
+            "all": [
+              {
+                "path": ["target", "service"],
+                "op": "eq",
+                "value": "s3"
+              }
+            ],
+            "then": "$skip"
+          }
+        ],
+        "otherwise": "$model",
+        "model": {
+          "instruction": "根据变更摘要判断是否值得申请材料核实报告范围。新增对外数据交换等变更应复核，明确无关则跳过，信息不足转人工。",
+          "fields": [["changeSummary"]],
+          "choices": ["request", "$skip"]
+        }
+      },
+      "steps": [
+        {
+          "branch": "request",
+          "operation": {
+            "plugin": "materials",
+            "version": "1.0.0",
+            "port": "request",
+            "contract": "materials.request.v1"
+          },
+          "arguments": {
+            "target": {
+              "path": ["target"]
+            },
+            "reason": {
+              "literal": "请核实本次变更的报告覆盖范围"
+            }
+          }
+        }
+      ]
+    }
+  ],
+  "pages": [
+    {
+      "id": "overview",
+      "title": "版本总览",
+      "params": {
+        "service": "s1"
+      },
+      "query": {
+        "plugin": "devops",
+        "version": "1.0.0",
+        "port": "releases",
+        "contract": "devops.releases.v1"
+      }
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "name": "awareness-profile",
+  "private": true,
+  "type": "module",
+  "dsh": {
+    "profile": {
+      "bundles": []
+    }
+  }
+}

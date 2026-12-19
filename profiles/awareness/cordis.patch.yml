@@ -1,0 +1,275 @@
+- insert:
+    - id: timer
+      name: '@deepseek-ai/cordis-plugin-timer'
+    - id: llm
+      name: '@deepseek-ai/dsh-llm'
+    - id: session-store
+      name: '@deepseek-ai/dsh-session-store'
+    - id: session-projection
+      name: '@deepseek-ai/dsh-session-projection'
+    - id: session-persistence-sqlite
+      name: '@deepseek-ai/dsh-session-persistence-sqlite'
+      config:
+        root: !!js dshHomePath('sessions')
+    - id: session-data-persisted
+      name: '@deepseek-ai/dsh-session-data-persisted'
+    - id: system-prompt
+      name: '@deepseek-ai/dsh-system-prompt'
+      config:
+        personaPrefix: ''
+    - id: tools
+      name: '@deepseek-ai/dsh-tools'
+    - id: tool-registry-native
+      name: '@deepseek-ai/dsh-tool-registry-native'
+      config:
+        allow: !!js "process.env.AWARENESS_TEST_FIXTURES === '1' ? ['read_solution', 'read_records', 'read_knowledge', 'submit_assessment'] : undefined"
+    - id: agent
+      name: '@deepseek-ai/dsh-agent'
+    - id: agent-loop
+      name: '@deepseek-ai/dsh-agent-loop'
+    - id: workflow-runtime
+      name: './native/workflow-runtime.mjs'
+    - id: awareness
+      name: './platform.mjs'
+      inject: [awarenessGraph, llm, sessions, agents, tools, agentLoop, sessionPersistence]
+
+    - id: credentials
+      name: '@deepseek-ai/dsh-credentials-local'
+    - id: webserver
+      name: '@deepseek-ai/dsh-host-webserver'
+      config:
+        host: 127.0.0.1
+        port: !!js Number(process.env.PORT || 4317)
+        compression: gzip
+    - id: connection
+      name: '@deepseek-ai/dsh-client-connection'
+      config:
+        maxRequestBodyBytes: 8388608
+    - id: authentication-token
+      name: '@deepseek-ai/dsh-host-authentication-token'
+    - id: awareness-api
+      name: './api.mjs'
+      inject: [awareness, webServer, connection, connection.authentication, sessionPersistence, agentLoop, tools, sessions]
+    - id: frontend-static
+      name: '@deepseek-ai/dsh-host-frontend-static'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+      config:
+        distIndex: !!js process.cwd() + '/dist/web/shell/index.html'
+    - id: client-modules
+      name: '@deepseek-ai/dsh-client-modules'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-react
+      name: '@deepseek-ai/dsh-client-ui-react'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-slots
+      name: '@deepseek-ai/dsh-client-ui-slots'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-renderer
+      name: '@deepseek-ai/dsh-client-ui-renderer'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    # DSH 官方会话、工作区、侧边栏及其宿主服务
+    - id: plugin-manager
+      name: '@deepseek-ai/dsh-plugin-manager'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: typert
+      name: '@deepseek-ai/dsh-typert-registry'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: typert-loader
+      name: '@deepseek-ai/dsh-typert-loader'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+      config:
+        packages: ['@deepseek-ai/dsh-file-reference']
+    - id: typert-gateway
+      name: '@deepseek-ai/dsh-api-gateway'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: remote-access
+      name: '@deepseek-ai/dsh-api-remote-access'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: session-title
+      name: '@deepseek-ai/dsh-session-title'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+      config:
+        fallbackMaxWords: 5
+        fallbackMaxBytes: 40
+        maxTitleBytes: 80
+    # 适配器、凭据和默认选择均由 DSH 管理。无 Web 的后台任务也能使用。
+    - id: authorization
+      name: '@deepseek-ai/dsh-authorization'
+      disabled: !!js process.env.AWARENESS_TEST_FIXTURES === '1'
+    - id: deepseek-account
+      name: '@deepseek-ai/dsh-deepseek-account'
+      disabled: !!js process.env.AWARENESS_TEST_FIXTURES === '1'
+    - id: deepseek-auth
+      name: '@deepseek-ai/dsh-deepseek-auth'
+      disabled: !!js process.env.AWARENESS_TEST_FIXTURES === '1'
+    - id: llm-deepseek
+      name: '@deepseek-ai/dsh-llm-deepseek-api-key'
+      disabled: !!js process.env.AWARENESS_TEST_FIXTURES === '1'
+    - id: llm-deepseek-account
+      name: '@deepseek-ai/dsh-llm-deepseek-account'
+      disabled: !!js process.env.AWARENESS_TEST_FIXTURES === '1'
+    - id: llm-pi-ai
+      name: '@deepseek-ai/dsh-llm-pi-ai'
+      disabled: !!js process.env.AWARENESS_TEST_FIXTURES === '1'
+    - id: agent-model-selection
+      name: '@deepseek-ai/dsh-agent-default-model'
+      disabled: !!js process.env.AWARENESS_TEST_FIXTURES === '1'
+      config:
+        provider: !!js process.env.AWARENESS_CHAT_PROVIDER || 'deepseek-official'
+        model: !!js process.env.AWARENESS_CHAT_MODEL || 'deepseek-flash'
+    - id: config-editor
+      name: '@deepseek-ai/dsh-config-editor'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: settings
+      name: '@deepseek-ai/dsh-settings'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: attachment-local
+      name: '@deepseek-ai/dsh-attachment-local'
+      config:
+        maxImageBytes: 2097152
+        maxMessageImageBytes: 4194304
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: session-query-sqlite
+      name: '@deepseek-ai/dsh-session-query-sqlite'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+      config:
+        path: ':memory:'
+        openAt: never
+    - id: storage
+      name: '@deepseek-ai/dsh-storage'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: storage-json
+      name: '@deepseek-ai/dsh-storage-json'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+      config:
+        root: !!js dshHomePath('storages')
+    - id: storage-domain
+      name: '@deepseek-ai/dsh-storage-domain'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+      config:
+        backend: json
+    - id: commands
+      name: '@deepseek-ai/dsh-commands'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-context-menu
+      name: '@deepseek-ai/dsh-client-ui-context-menu'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: workspace
+      name: '@deepseek-ai/dsh-workspace'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: directory-picker
+      name: '@deepseek-ai/dsh-host-directory-picker-auto'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: plugin-inventory
+      name: '@deepseek-ai/dsh-host-plugin-inventory'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: session-controller
+      name: '@deepseek-ai/dsh-api-session-controller'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: settings-controller
+      name: '@deepseek-ai/dsh-api-settings-controller'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: workspace-controller
+      name: '@deepseek-ai/dsh-api-workspace-controller'
+      config:
+        documentsDirectory: !!js dshHomePath('workspaces')
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: file-upload
+      name: '@deepseek-ai/dsh-client-file-upload'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: api-remotes
+      name: '@deepseek-ai/dsh-api-remotes'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-theme
+      name: '@deepseek-ai/dsh-client-ui-theme'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: locale
+      name: '@deepseek-ai/dsh-client-locale'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: shortcuts
+      name: '@deepseek-ai/dsh-client-shortcuts'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-shortcuts
+      name: '@deepseek-ai/dsh-client-ui-shortcuts'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-layout
+      name: '@deepseek-ai/dsh-client-ui-layout'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-responsive
+      name: '@deepseek-ai/dsh-client-ui-responsive'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-primitives
+      name: '@deepseek-ai/dsh-client-ui-primitives'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-session
+      name: '@deepseek-ai/dsh-client-ui-session'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-session-status
+      name: '@deepseek-ai/dsh-client-ui-session-status'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: resources
+      name: '@deepseek-ai/dsh-client-resources'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-sidebar
+      name: '@deepseek-ai/dsh-client-ui-sidebar'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-sidebar-right
+      name: '@deepseek-ai/dsh-client-ui-sidebar-right'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-settings
+      name: '@deepseek-ai/dsh-client-ui-settings'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-settings-models
+      name: '@deepseek-ai/dsh-client-ui-settings-models'
+      disabled: !!js process.env.AWARENESS_WEB === '0' || process.env.AWARENESS_TEST_FIXTURES === '1'
+      config:
+        credentialOnboarding: false
+    - id: ui-settings-general
+      name: '@deepseek-ai/dsh-client-ui-settings-general'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-plugin-manager
+      name: '@deepseek-ai/dsh-client-ui-plugin-manager'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-conversation
+      name: '@deepseek-ai/dsh-client-ui-conversation'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-chat
+      name: '@deepseek-ai/dsh-client-ui-chat'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-brand-official
+      name: '@deepseek-ai/dsh-client-ui-brand-official'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-file-drag
+      name: '@deepseek-ai/dsh-client-ui-file-drag'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-tool
+      name: '@deepseek-ai/dsh-client-ui-tool'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-workspace
+      name: '@deepseek-ai/dsh-client-ui-workspace'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-input-trigger
+      name: '@deepseek-ai/dsh-client-ui-input-trigger'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-commands
+      name: '@deepseek-ai/dsh-client-ui-commands'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: ui-dockkit
+      name: '@deepseek-ai/dsh-client-ui-dockkit'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+    - id: awareness-web
+      name: '@awareness/web'
+      disabled: !!js process.env.AWARENESS_WEB === '0'
+
+    - id: aw-plugin-builder
+      name: '@awareness/plugin-builder'
+      inject: [awareness, awarenessPlugins, llm, connection, agents, sessions, sessionPersistence, agentLoop, tools, systemPrompt]
+      disabled: !!js process.env.AWARENESS_TEST_FIXTURES === '1'
+    - id: aw-studio
+      name: '@awareness/studio'
+      inject: [awareness, connection]
+      disabled: !!js process.env.AWARENESS_STUDIO === '0'
+    - id: aw-workflow-studio
+      name: '@awareness/workflow-studio'
+      inject: [awareness]
+      disabled: !!js process.env.AWARENESS_STUDIO === '0'
