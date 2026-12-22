@@ -10,6 +10,7 @@ import {
   modelRoute,
   nodeFields,
   object,
+  workspaceTools,
   validKey,
   validate,
 } from '../../shared/platform'
@@ -18,6 +19,8 @@ import type { Runtime } from './runtime'
 import type { Registry } from './registry'
 import { deadline } from './sources'
 import { compileRule } from './rule-code'
+
+import { runWorkspaceTool, withWorkspace } from './workspace-tools'
 
 const template = /{{\s*([a-zA-Z][a-zA-Z0-9_.-]*)\s*}}/g
 type ModelNode = Extract<Calculation, { kind: 'model' }>
@@ -83,6 +86,13 @@ export function checkNodes(flow: Flow, registry: Registry, draft: boolean) {
       )
       selection(n.inputs, 73)
       selection(n.tools, 8)
+      if (n.dshTools !== undefined) {
+        selection(n.dshTools, workspaceTools.length)
+        ensure(
+          n.dshTools.every((id) => workspaceTools.some((t) => t.id === id)),
+          '未知工作区工具'
+        )
+      }
       if (!draft) {
         for (const id of n.tools) registry.get('queries', id)
         for (const k of n.inputs) ensure(fields[k]?.modelReadable === true, '模型无权读取变量 ' + k)
@@ -155,18 +165,28 @@ function assertQuery(rt: Runtime, flow: Flow, node: Calculation, id: string) {
 
 async function processModel(rt: Runtime, flow: Flow, n: ModelNode, row: Row, r: Run) {
   const input = Object.fromEntries(n.inputs.filter((k) => Object.hasOwn(row, k)).map((k) => [k, row[k]]))
+  const run = (dir?: string) => modelLoop(rt, flow, n, input, r, dir)
+  return n.dshTools?.length ? withWorkspace(input, run) : run()
+}
+async function modelLoop(rt: Runtime, flow: Flow, n: ModelNode, input: Row, r: Run, dir?: string) {
   const instructions = n.prompt.replace(template, (_, k: string) => JSON.stringify(input[k] ?? null))
   ensure(instructions.length <= 24000, '填入变量后的提示词过长')
   const results: NodeQuestion['results'] = []
   const remaining = new Set(n.tools)
+  const local = workspaceTools
+    .filter((t) => n.dshTools?.includes(t.id))
+    .map((t) => ({ ...t, id: 'workspace:' + t.id }))
+  let queries = 0,
+    calls = 0
   for (;;) {
-    const tools =
-      results.length >= 2
+    const tools: NodeQuestion['tools'] =
+      queries >= 2
         ? []
         : [...remaining].map((key) => {
             const { id, title, input } = rt.registry.get('queries', key)
             return { id, title, input: input ?? {} }
           })
+    if (calls < 6) tools.push(...local)
     r.modelCalls = (r.modelCalls ?? 0) + 1
     const response = await deadline(
       rt.ask(n.model, {
@@ -194,6 +214,15 @@ async function processModel(rt: Runtime, flow: Flow, n: ModelNode, row: Row, r: 
         Object.keys(response).every((k) => k === 'tool' || k === 'input'),
       '模型请求了未授权、重复或超出次数的工具'
     )
+    if (dir && local.some((t) => t.id === id)) {
+      const name = id.slice('workspace:'.length)
+      const row = await runWorkspaceTool(dir, name, response.input)
+      calls++
+      results.push({ tool: id, count: 1, rows: [row] })
+      r.trace.push(n.title + ' · ' + name + ' · 退出码 ' + row.exitCode)
+      continue
+    }
+    queries++
     assertQuery(rt, flow, n, id)
     remaining.delete(id)
     const q = rt.registry.get('queries', id)

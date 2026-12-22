@@ -1,4 +1,5 @@
 import { compatible, dependencies } from '../../shared/connections'
+import { apiRoot, installed } from '../../shared/installation'
 import { useState } from 'react'
 import {
   ArrowDown,
@@ -9,6 +10,7 @@ import {
   CheckCircle2,
   ChevronRight,
   Copy,
+  Download,
   Eye,
   History,
   ArrowRight,
@@ -22,8 +24,98 @@ import {
 } from 'lucide-react'
 import { type AppAdmin, type AppSpec, newSpec } from '../../shared/applications'
 import { fmt, go } from '../common'
-import { StudioEmpty, Box, Choices, Entry, Modal, Title, link, useStudio, uid } from './common'
+import { StudioEmpty, Box, Choices, Entry, Modal, Title, link, useStudio, uid, api } from './common'
 import { AppMark, PublishedBoard } from '../business'
+import { ApplicationSync } from './repository'
+
+function PackageDownload({
+  id,
+  version,
+  latest = false,
+}: {
+  id: string
+  version: number
+  latest?: boolean
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, fail] = useState('')
+  const [confirm, toggle] = useState(false)
+  const [note, report] = useState('')
+  async function install() {
+    setBusy(true)
+    fail('')
+    try {
+      const result = await api<{ restart: boolean }>({ type: 'applicationInstall', id, version })
+      report(result.restart ? '已安装，重启 DSH 后生效。' : '已安装，可从 DSH 侧栏打开。')
+    } catch (e) {
+      fail((e as Error).message)
+    } finally {
+      setBusy(false)
+      toggle(false)
+    }
+  }
+  async function download() {
+    setBusy(true)
+    fail('')
+    try {
+      const r = await fetch(
+        apiRoot + '/application-package?' + new URLSearchParams({ id, version: String(version) })
+      )
+      if (!r.ok) throw Error((await r.json()).error || '下载失败')
+      const file = r.headers.get('Content-Disposition')?.match(/filename="([\w.-]+\.tgz)"/)?.[1]
+      if (!file) throw Error('请登录后重试')
+      const link = document.createElement('a')
+      link.download = file
+      link.href = URL.createObjectURL(await r.blob())
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(link.href), 30000)
+    } catch (e) {
+      fail((e as Error).message)
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="st-actions">
+      <button disabled={busy} onClick={download} title={'下载可独立安装到 DSH 的应用 v' + version}>
+        <Download size={14} />
+        下载独立插件
+      </button>
+      {installed && latest && !note && (
+        <button disabled={busy} onClick={() => toggle(true)}>
+          安装到当前 DSH
+        </button>
+      )}
+      {confirm && (
+        <Modal
+          title={'安装独立应用 v' + version}
+          close={() => {
+            if (!busy) toggle(false)
+          }}
+        >
+          <p>
+            将调用 DSH
+            插件管理器安装已发布的版本，在侧栏增加独立入口。新实例使用独立数据库，不复制历史数据。请确保只由一个实例处理同一批事件。
+          </p>
+          <div className="st-actions">
+            <button disabled={busy} onClick={() => toggle(false)}>
+              取消
+            </button>
+            <button className="primary" disabled={busy} onClick={install}>
+              {busy ? '安装中…' : '确认安装'}
+            </button>
+          </div>
+        </Modal>
+      )}
+      {note && <span role="status">{note}</span>}
+      {error && (
+        <span className="note warn" role="alert">
+          {error}
+        </span>
+      )}
+    </div>
+  )
+}
 
 const labels = [
   { id: 'layout', name: '页面与菜单', icon: LayoutTemplate },
@@ -116,6 +208,7 @@ export function Applications({ id }: { id?: string }) {
                   配置应用 <ChevronRight size={14} />
                 </button>
               </div>
+              {live && <PackageDownload key={live.version} id={a.id} version={live.version} latest />}
             </section>
           )
         })}
@@ -474,7 +567,18 @@ function Editor({ initial }: { initial: AppAdmin }) {
           {section === 'publish' && (
             <>
               <Box title="发布检查">
-                <p>线上版本和草稿独立。发布后，新页面和新订阅同时生效，已受理的任务保留原记录。</p>
+                <p>
+                  发布会更新本地应用并生成独立 DSH 插件。可在发布记录下载 .tgz，安装到未安装 Awareness 的
+                  DSH Web。新实例单独保存数据，启用采集前请避免重复订阅。
+                </p>
+                <p>
+                  {d.repository?.remote
+                    ? '发布后将完整插件（含页面、工作流、提示词和所选业务插件的运行代码）同步到 ' +
+                      d.repository.remote.url +
+                      ' · ' +
+                      d.repository.remote.branch
+                    : '暂未配置代码仓库，应用发布后可在平台设置中补同步。'}
+                </p>
                 {a.errors.map((msg) => (
                   <div key={msg} className="note warn" role="alert">
                     {msg}
@@ -526,7 +630,9 @@ function Editor({ initial }: { initial: AppAdmin }) {
                       className="primary"
                       disabled={busy || !!a.errors.length}
                       onClick={async () => {
-                        const next = await command('applicationPublish', '应用已发布')
+                        const next = await command('applicationPublish', '应用已发布', {
+                          destination: d.repository?.remote,
+                        })
                         if (next?.enabled) go('app/' + id)
                       }}
                     >
@@ -539,6 +645,10 @@ function Editor({ initial }: { initial: AppAdmin }) {
                 </div>
               </Box>
               <Box title="发布记录">
+                <p>
+                  在目标宿主运行 <code>dsh plugin --profile web add /绝对路径/应用包.tgz</code>，从 DSH
+                  侧栏打开应用。业务记录、会话和宿主凭据不会随包迁移。
+                </p>
                 {a.history.map((v, i) => (
                   <div className="st-list" key={v.version}>
                     <div>
@@ -551,6 +661,8 @@ function Editor({ initial }: { initial: AppAdmin }) {
                         个智能体
                       </p>
                     </div>
+                    {i === 0 && <ApplicationSync id={id} version={v.version} />}
+                    <PackageDownload id={id} version={v.version} latest={i === 0} />
                     <button
                       disabled={busy || dirty}
                       onClick={() =>

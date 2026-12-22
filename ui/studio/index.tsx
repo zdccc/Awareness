@@ -7,6 +7,7 @@ import { Agents, Runs, Packages } from './control'
 import type { Panels } from '../../plugins/web/panels'
 import { Applications } from './applications'
 import { Pages } from './pages'
+import { PublishPlugin, RepositorySettings } from './repository'
 import './studio.css'
 
 export const studioNav = [
@@ -31,7 +32,7 @@ export function Studio({
   id?: string
   notify: (msg: string, error?: boolean) => void
 }) {
-  const settings = section === 'packages' || section === 'runs'
+  const settings = ['packages', 'repository', 'runs'].includes(section)
   const [data, set] = useState<StudioData>(),
     [busy, lock] = useState(false),
     [error, fail] = useState('')
@@ -51,11 +52,14 @@ export function Studio({
   }, [section])
   useEffect(() => {
     refresh()
-    const t = setInterval(() => {
-      if (!saving.current) refresh()
-    }, 5000)
+    const t = setInterval(
+      () => {
+        if (!saving.current) refresh()
+      },
+      data?.repository?.syncing ? 900 : 5000
+    )
     return () => clearInterval(t)
-  }, [refresh])
+  }, [refresh, data?.repository?.syncing])
   async function save(body: unknown, message?: string) {
     if (saving.current) return
     lock(true)
@@ -82,6 +86,7 @@ export function Studio({
             {(settings
               ? [
                   ['packages', '插件与授权'],
+                  ['repository', '代码仓库'],
                   ['runs', '运行诊断'],
                 ]
               : [
@@ -96,7 +101,15 @@ export function Studio({
           </div>
         )}
         {section === 'builder' && Builder ? (
-          <Builder key={id} id={id} models={data.runtime?.models ?? []} refresh={refresh} />
+          <Builder
+            key={id}
+            id={id}
+            models={data.runtime?.models ?? []}
+            refresh={refresh}
+            publishButton={(plugin) => <PublishPlugin plugin={plugin} />}
+          />
+        ) : section === 'repository' && data.repository ? (
+          <RepositorySettings key={JSON.stringify(data.repository.remote)} status={data.repository} />
         ) : section === 'start' ? (
           <BuildHome />
         ) : section === 'plugins' ? (

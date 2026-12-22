@@ -254,6 +254,7 @@ try {
   {
     await goto('pages')
     await click('新建页面')
+    await click('手动编辑')
     await label('页面名称').fill(pageTitle)
     for (const [type, title, id] of [
       ['指标卡', '已上线版本', source],

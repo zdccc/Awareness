@@ -14,7 +14,7 @@ echo "$AWARENESS_DATA"
 bash scripts/serve.sh
 ```
 
-在第二个 WSL 终端设置相同目录和端口，通过 DSH 的设置页为这个环境配置可用模型。保持插件助手的 GitHub 仓库为空。模型需支持按指令返回 JSON。
+在第二个 WSL 终端设置相同目录和端口，通过 DSH 的设置页为这个环境配置可用模型。保持「平台设置 → 代码仓库」中的 GitHub 仓库为空。模型需支持按指令返回 JSON。
 
 ```bash
 export AWARENESS_DATA="<首个终端输出的目录>"

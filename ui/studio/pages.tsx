@@ -1,4 +1,4 @@
-import { Draft } from './draft'
+import { PageAssistant } from './page-assistant'
 import { useEffect, useState } from 'react'
 import {
   Plus,
@@ -156,7 +156,7 @@ function BoardView({ page, live = false }: { page: Page; live?: boolean }) {
       active = false
       clearTimeout(timer)
     }
-  }, [live, page.id, JSON.stringify(page)])
+  }, [live, page.id, JSON.stringify(page.widgets)])
   if (error) return <p className="note warn">{error}</p>
   return (
     <div className="st-grid st-board">
@@ -283,7 +283,11 @@ function Designer({ initial, version }: { initial: Page; version: number }) {
   const { data: d, save, busy } = useStudio()
   const [p, set] = useState(initial),
     [focus, select] = useState(initial.widgets[0]?.id ?? ''),
-    [preview, show] = useState(false)
+    [preview, show] = useState(false),
+    [manual, edit] = useState(false),
+    [generating, lock] = useState(false)
+  const [base] = useState(version)
+  const working = busy || generating
   const current = p.widgets.find((w) => w.id === focus)
   const widgets = (widgets: Widget[]) => set({ ...p, widgets })
   function add(view: string, at = p.widgets.length) {
@@ -319,7 +323,7 @@ function Designer({ initial, version }: { initial: Page; version: number }) {
   }
   const persist = async (publish: boolean) => {
     const result = await save(
-      { type: 'page', page: p, version, publish },
+      { type: 'page', page: p, version: base, publish },
       publish ? '已保存到页面库，请同步应用草稿后发布' : '已保存页面草稿'
     )
     if (result) link('pages')
@@ -331,105 +335,134 @@ function Designer({ initial, version }: { initial: Page; version: number }) {
         sub={
           preview
             ? '预览使用实时数据，操作按钮仅在应用面可用。'
-            : '从组件库拖入画布，或点击组件添加。选中后可设置数据和交互。'
+            : manual
+              ? '拖入组件并调整数据绑定，切回对话可继续生成。'
+              : '通过对话生成和调整页面，确认后再保存。'
         }
       >
-        <button onClick={() => link('pages')}>退出</button>
-        <button onClick={() => show(!preview)}>
-          <Eye size={14} />
-          {preview ? '继续编辑' : '预览'}
+        <button disabled={working} onClick={() => link('pages')}>
+          退出
         </button>
-        <button disabled={busy} onClick={() => persist(false)}>
+        {!preview && (
+          <button disabled={working} onClick={() => edit(!manual)}>
+            <Pencil size={14} />
+            {manual ? '对话设计' : '手动编辑'}
+          </button>
+        )}
+        {(preview || manual) && (
+          <button onClick={() => show(!preview)}>
+            <Eye size={14} />
+            {preview ? '继续编辑' : '预览'}
+          </button>
+        )}
+        <button disabled={working || !p.title.trim()} onClick={() => persist(false)}>
           存草稿
         </button>
-        <button disabled={busy} className="primary" onClick={() => persist(true)}>
+        <button
+          disabled={working || !p.widgets.length || !p.title.trim()}
+          className="primary"
+          onClick={() => persist(true)}
+        >
           保存到页面库
         </button>
       </Title>
+      <PageAssistant
+        page={p}
+        visible={!manual && !preview}
+        change={set}
+        loading={generating}
+        lock={lock}
+        expand={() => show(true)}
+        manual={() => edit(true)}
+      >
+        <BoardView page={p} />
+      </PageAssistant>
       {preview ? (
         <BoardView page={p} />
       ) : (
-        <div className="st-designer">
-          <Box title="组件库">
-            {d.catalog.views.map((v) => (
-              <button
-                draggable
-                key={v.id}
-                onDragStart={(e) => e.dataTransfer.setData('text/plain', 'add:' + v.id)}
-                onClick={() => add(v.id)}
-              >
-                <GripVertical size={13} />
-                {v.title}
-              </button>
-            ))}
-          </Box>
-          <section
-            className="st-canvas"
-            onDragOver={(e) => e.preventDefault()}
-            onDrop={(e) => drop(e, p.widgets.length)}
-          >
-            <Entry name="页面名称">
-              <input value={p.title} onChange={(e) => set({ ...p, title: e.target.value })} />
-            </Entry>
-            {!p.widgets.length && (
-              <div className="st-empty">
-                <Layers3 size={30} />
-                <p>将组件拖入这里</p>
-              </div>
-            )}
-            <div className="st-grid">
-              {p.widgets.map((w, i) => (
-                <article
-                  key={w.id}
-                  className={'st-w' + w.width + (current === w ? ' picked' : '')}
+        manual && (
+          <div className="st-designer">
+            <Box title="组件库">
+              {d.catalog.views.map((v) => (
+                <button
                   draggable
-                  onDragStart={(e) => e.dataTransfer.setData('text/plain', 'move:' + w.id)}
-                  onDragOver={(e) => e.preventDefault()}
-                  onDrop={(e) => drop(e, i)}
-                  onClick={() => select(w.id)}
+                  key={v.id}
+                  onDragStart={(e) => e.dataTransfer.setData('text/plain', 'add:' + v.id)}
+                  onClick={() => add(v.id)}
                 >
-                  <button className="bare" onClick={() => select(w.id)}>
-                    {w.title}
-                  </button>
-                  <small>
-                    {d.catalog.views.find((v) => v.id === w.view)?.title} · {w.width} 栏
-                  </small>
-                  <p>{d.catalog.queries.find((q) => q.id === w.query)?.title}</p>
-                  <div className="st-actions">
-                    {[
-                      [-1, '前移'],
-                      [1, '后移'],
-                    ].map(([n, t]) => (
-                      <button key={t} title={String(t)} onClick={() => move(w.id, i + Number(n))}>
-                        {n === -1 ? <ArrowUp size={13} /> : <ArrowDown size={13} />}
-                      </button>
-                    ))}
-                    <button
-                      title="删除组件"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        widgets(p.widgets.filter((x) => x !== w))
-                        select('')
-                      }}
-                    >
-                      <X size={13} />
-                    </button>
-                  </div>
-                </article>
+                  <GripVertical size={13} />
+                  {v.title}
+                </button>
               ))}
-            </div>
-          </section>
-          {current ? (
-            <Props
-              w={current}
-              patch={(v) => widgets(p.widgets.map((w) => (w === current ? { ...w, ...v } : w)))}
-            />
-          ) : (
-            <Box title="组件属性">
-              <p>选择画布上的组件后可编辑属性。</p>
             </Box>
-          )}
-        </div>
+            <section
+              className="st-canvas"
+              onDragOver={(e) => e.preventDefault()}
+              onDrop={(e) => drop(e, p.widgets.length)}
+            >
+              <Entry name="页面名称">
+                <input value={p.title} onChange={(e) => set({ ...p, title: e.target.value })} />
+              </Entry>
+              {!p.widgets.length && (
+                <div className="st-empty">
+                  <Layers3 size={30} />
+                  <p>将组件拖入这里</p>
+                </div>
+              )}
+              <div className="st-grid">
+                {p.widgets.map((w, i) => (
+                  <article
+                    key={w.id}
+                    className={'st-w' + w.width + (current === w ? ' picked' : '')}
+                    draggable
+                    onDragStart={(e) => e.dataTransfer.setData('text/plain', 'move:' + w.id)}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => drop(e, i)}
+                    onClick={() => select(w.id)}
+                  >
+                    <button className="bare" onClick={() => select(w.id)}>
+                      {w.title}
+                    </button>
+                    <small>
+                      {d.catalog.views.find((v) => v.id === w.view)?.title} · {w.width} 栏
+                    </small>
+                    <p>{d.catalog.queries.find((q) => q.id === w.query)?.title}</p>
+                    <div className="st-actions">
+                      {[
+                        [-1, '前移'],
+                        [1, '后移'],
+                      ].map(([n, t]) => (
+                        <button key={t} title={String(t)} onClick={() => move(w.id, i + Number(n))}>
+                          {n === -1 ? <ArrowUp size={13} /> : <ArrowDown size={13} />}
+                        </button>
+                      ))}
+                      <button
+                        title="删除组件"
+                        onClick={(e) => {
+                          e.stopPropagation()
+                          widgets(p.widgets.filter((x) => x !== w))
+                          select('')
+                        }}
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
+                  </article>
+                ))}
+              </div>
+            </section>
+            {current ? (
+              <Props
+                w={current}
+                patch={(v) => widgets(p.widgets.map((w) => (w === current ? { ...w, ...v } : w)))}
+              />
+            ) : (
+              <Box title="组件属性">
+                <p>选择画布上的组件后可编辑属性。</p>
+              </Box>
+            )}
+          </div>
+        )
       )}
     </>
   )
@@ -442,7 +475,7 @@ export function Pages({ section, id }: { section: string; id?: string }) {
     if (!apps) {
       const initial =
         id === 'new' ? { id: uid(), title: '新建看板', widgets: [] } : (value?.draft ?? value?.published)
-      if (initial) return <Designer initial={initial} version={value?.version ?? 0} />
+      if (initial) return <Designer key={id} initial={initial} version={value?.version ?? 0} />
     }
     if (value?.published)
       return (
@@ -463,10 +496,9 @@ export function Pages({ section, id }: { section: string; id?: string }) {
         sub={
           apps
             ? '查看与编辑可供应用选择的页面模板。'
-            : '拖入组件并配置查询和按钮。模板保存后，可被多个应用选用。'
+            : '让模型根据工作流和插件生成页面，预览后保存为可复用的模板。'
         }
       >
-        <Draft kind="page" />
         <button className="primary" onClick={() => link('pages', 'new')}>
           <Plus size={15} />
           新建页面
@@ -476,7 +508,7 @@ export function Pages({ section, id }: { section: string; id?: string }) {
         <StudioEmpty
           icon={LayoutDashboard}
           title="还没有页面"
-          description="新建页面后可拖入组件、绑定查询，并为操作按钮选择工作流。"
+          description="新建页面后可一键生成看板，也可通过对话描述需求或手动编辑。"
         />
       )}
       <div className="st-grid">

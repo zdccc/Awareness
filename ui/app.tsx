@@ -1,3 +1,4 @@
+import { apiRoot } from '../shared/installation'
 import '@xyflow/react/dist/style.css'
 import {
   Activity,
@@ -72,7 +73,17 @@ function Brand() {
     </svg>
   )
 }
-export function App({ backToChat, extensions }: { backToChat: () => void; extensions: Panels }) {
+export function App({
+  backToChat,
+  extensions,
+  panelId,
+  selectApplication,
+}: {
+  backToChat: () => void
+  extensions: Panels
+  panelId?: string
+  selectApplication?: (id?: string) => void
+}) {
   const Studio = extensions.studio?.Studio,
     studioNav = (extensions.studio?.nav ?? []).filter((n) => n.id !== 'builder' || extensions.builder)
   const scroller = useRef<HTMLDivElement>(null)
@@ -110,8 +121,8 @@ export function App({ backToChat, extensions }: { backToChat: () => void; extens
       const rev = revision.current
       try {
         const [r, h] = await Promise.all([
-          fetch('/api/state?rev=' + rev, { signal: AbortSignal.timeout(10000) }),
-          fetch('/api/health', { signal: AbortSignal.timeout(10000) }),
+          fetch(apiRoot + '/state?rev=' + rev, { signal: AbortSignal.timeout(10000) }),
+          fetch(apiRoot + '/health', { signal: AbortSignal.timeout(10000) }),
         ])
         if (active && r.status === 401) {
           window.location.reload()
@@ -153,7 +164,7 @@ export function App({ backToChat, extensions }: { backToChat: () => void; extens
     lock(true)
     try {
       const bound = front && current
-      const r = await fetch(bound ? '/api/apps' : '/api/command', {
+      const r = await fetch(bound ? apiRoot + '/apps' : apiRoot + '/command', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
@@ -199,6 +210,9 @@ export function App({ backToChat, extensions }: { backToChat: () => void; extens
   const front = where === 'apps' || where === 'app'
 
   const current = where === 'app' ? published.apps?.find((x) => x.id === param) : undefined
+  useEffect(() => {
+    if (where === 'app' && published.apps) selectApplication?.(current?.id)
+  }, [where, current?.id, published.apps, selectApplication])
   const risk = fixtures && front && current?.id === 'risk'
   const someApps = [{ id: 'apps', name: '我的应用', icon: Layers3 }]
   const links = front
@@ -271,6 +285,8 @@ export function App({ backToChat, extensions }: { backToChat: () => void; extens
       <div className="app-empty">
         应用已停用或尚未发布。<button onClick={() => go('apps')}>返回我的应用</button>
       </div>
+    ) : selectApplication && panelId !== '@awareness/app-' + current.id ? (
+      <p>正在打开应用…</p>
     ) : risk && pageId === 'solution' && legacySol ? (
       <Detail sol={legacySol} />
     ) : risk && pageId === 'solutions' ? (

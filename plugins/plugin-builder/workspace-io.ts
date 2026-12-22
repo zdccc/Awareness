@@ -1,3 +1,4 @@
+import { apiRoot } from '../../shared/installation'
 import { createWriteStream, linkSync, unlinkSync, lstatSync } from 'node:fs'
 import type { Questions, Answers } from './contract'
 import { join } from 'node:path'
@@ -131,7 +132,7 @@ export function registerIO(
   const live = new Map<string, ConversationStream>()
   ctx.effect(() =>
     ctx.connection.fetch.register({
-      path: '/api/plugin-builder/events',
+      path: apiRoot + '/plugin-builder/events',
       methods: ['GET'],
       requestBody: 'buffered',
       fetch: async (request) => {
@@ -147,7 +148,7 @@ export function registerIO(
   )
   ctx.effect(() =>
     ctx.connection.fetch.register({
-      path: '/api/plugin-builder/upload',
+      path: apiRoot + '/plugin-builder/upload',
       methods: ['POST'],
       requestBody: 'streaming',
       fetch: async (request) => {

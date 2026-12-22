@@ -2,12 +2,30 @@ import { execFile } from 'node:child_process'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { ensure } from '../../shared/platform'
-import { remote, type Remote, type Revision } from './contract'
+import type { Remote, PackageVersion } from '../../shared/repository'
+import { z } from 'zod'
 
-export type Stored = Revision & { files: Record<string, string> }
-export type Published = { seq: number; commit: string }
+export type Package = PackageVersion & { files: Record<string, string> }
+export const remote = z.strictObject({
+  url: z
+    .string()
+    .trim()
+    .regex(
+      /^(?:https:\/\/github\.com\/|git@github\.com:)[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/
+    ),
+  branch: z
+    .string()
+    .trim()
+    .regex(/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,99}$/)
+    .refine(
+      (v) =>
+        v !== 'HEAD' &&
+        !v.includes('..') &&
+        v.split('/').every((s) => s && !s.startsWith('.') && !s.endsWith('.') && !s.endsWith('.lock'))
+    ),
+})
 // 使用独立裸仓库。只写生成文件，不检出远程内容，不运行钩子，不读取工作区文件。
-export async function publish(root: string, config: Remote, previous: Published, rows: Stored[]) {
+export async function publish(root: string, config: Remote, previous: string, rows: Package[]) {
   const { url, branch } = remote.parse(config)
   const cwd = join(root, 'mirror.git')
   mkdirSync(cwd, { recursive: true, mode: 0o700 })
@@ -44,12 +62,12 @@ export async function publish(root: string, config: Remote, previous: Published,
     parent = await git(['rev-parse', 'FETCH_HEAD'])
   }
   const prefix = 'awareness-plugins'
-  if (previous.commit) {
+  if (previous) {
     ensure(parent, '远程分支已删除，已停止同步')
-    if (parent !== previous.commit) {
-      await git(['merge-base', '--is-ancestor', previous.commit, parent])
+    if (parent !== previous) {
+      await git(['merge-base', '--is-ancestor', previous, parent])
       ensure(
-        !(await git(['diff', '--name-only', previous.commit, parent, '--', prefix])),
+        !(await git(['diff', '--name-only', previous, parent, '--', prefix])),
         '远端插件有独立修改，已停止同步，请先核对版本或改用新分支'
       )
     }
@@ -60,17 +78,14 @@ export async function publish(root: string, config: Remote, previous: Published,
     )
   }
   await git(parent ? ['read-tree', parent] : ['read-tree', '--empty'])
-  for (const { plugin, files } of rows) {
+  for (const { kind, id, version, files } of rows) {
+    const folder = prefix + '/' + kind + '-' + id
+    // 用完整发布包替换同名旧包，避免已移除的文件残留。
+    const old = await git(['ls-files', '--stage', '--', folder + '/'])
+    if (old) await git(['update-index', '--index-info'], old.replace(/^\d+ /gm, '0 ') + '\n')
     for (const [file, value] of Object.entries(files)) {
       const oid = await git(['hash-object', '-w', '--stdin'], value)
-      await git([
-        'update-index',
-        '--add',
-        '--cacheinfo',
-        '100644',
-        oid,
-        prefix + '/' + plugin.kind + '-' + plugin.id + '/' + file,
-      ])
+      await git(['update-index', '--add', '--cacheinfo', '100644', oid, folder + '/' + file])
     }
     const tree = await git(['write-tree'])
     parent = await git([
@@ -78,9 +93,9 @@ export async function publish(root: string, config: Remote, previous: Published,
       tree,
       ...(parent ? ['-p', parent] : []),
       '-m',
-      plugin.kind + '/' + plugin.id + ' v' + plugin.version,
+      kind + '/' + id + ' v' + version,
     ])
   }
   await git(['push', '--quiet', url, parent + ':' + ref])
-  return { seq: rows.at(-1)!.seq, commit: parent }
+  return parent
 }

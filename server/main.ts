@@ -1,9 +1,11 @@
+import type {} from '@deepseek-ai/dsh-app-boot'
+import { installed } from '../shared/installation'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Engine } from './engine'
 import { HarnessModels } from './platform/harness-models'
 import { dshDefault, type Ask } from '../shared/platform'
 import { DatabaseSync } from 'node:sqlite'
-import { AppHost } from './platform/app-host'
+import { AppPublisher } from './platform/app-package'
 import { mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { AwarenessPlugins } from './platform/discovery'
@@ -13,7 +15,7 @@ import { Registry } from './platform/registry'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {
-    awareness: { engine?: Engine; studio: Studio; ready?: Promise<void> }
+    awareness: { dir: string; engine?: Engine; studio: Studio; ready?: Promise<void> }
     awarenessModel: { title: string; ask: Ask }
   }
 }
@@ -32,9 +34,10 @@ export function platform(fixture?: Fixture) {
   return {
     name: 'awareness-core',
     inject: ['awarenessGraph', 'sessionPersistence', 'agents', 'agentLoop', 'sessions', 'tools', 'llm'],
-    async apply(ctx: Context) {
-      const dir = resolve(process.env.AWARENESS_DATA || '.local/data')
-      mkdirSync(dir, { recursive: true })
+    async apply(ctx: Context, config?: { dataDir?: string }) {
+      if (installed && !config?.dataDir) throw Error('缺少 Awareness 数据目录，请检查插件配置')
+      const dir = resolve(config?.dataDir || process.env.AWARENESS_DATA || '.local/data')
+      mkdirSync(dir, { recursive: true, mode: 0o700 })
       const path = resolve(dir, 'awareness.sqlite')
       const example = fixture?.(ctx, path)
       const engine = example?.engine
@@ -58,7 +61,7 @@ export function platform(fixture?: Fixture) {
             return native.ask(dshDefault, q)
           throw Error('尚未接入模型服务')
         })
-      const studio = new Studio(new Registry(), db, ask)
+      const studio = new Studio(new Registry(), db, ask, undefined, resolve(dir, 'authored'))
       const legacyTitle = () => (example ? '本地模拟' : model()?.title)
       studio.modelOptions = () => {
         const title = legacyTitle()
@@ -84,20 +87,21 @@ export function platform(fixture?: Fixture) {
       })
       await engine?.start()
       studio.driver = ctx.awarenessGraph
-      const apps = new AppHost(ctx, resolve(dir, 'applications'))
-      ctx.provide('awarenessApplications', apps)
       new AwarenessPlugins(ctx, studio)
       let loaded = false
       const ready = Promise.resolve(ctx.get('loader')?.await()).then(async () => {
-        studio.apps = new Applications(studio, engine)
-        await studio.apps.activate(apps)
+        studio.apps = new Applications(
+          studio,
+          engine,
+          engine ? undefined : new AppPublisher(studio, resolve(dir, 'applications'))
+        )
         example?.attach(studio)
         if (!example) void native.refresh().catch(() => {})
         await studio.recover()
         loaded = true
       })
       ready.catch((e) => console.error('应用装载失败', e))
-      ctx.provide('awareness', { engine, studio, ready })
+      ctx.provide('awareness', { dir, engine, studio, ready })
       ctx.effect(() => {
         let busy = false
         const timer = setInterval(() => {

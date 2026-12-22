@@ -1,10 +1,28 @@
 # Awareness
 
-基于 DeepSeek Harness 的感知与处理平台。默认启动空白工作区，只加载核心服务、基础组件、LangGraph.js 运行时、管理面和应用面。领域能力由接入的插件提供。空库不会生成业务数据、工作流、应用、待办或历史记录。
+Awareness 是可直接安装到现有 DeepSeek Harness Web 的业务平台插件。它沿用 DSH 的工作区，新建的业务库默认为空，数据源和处置能力由接入的业务插件提供。
 
-从 DSH 侧栏打开 **Awareness**，在[管理面](http://localhost:4317/#/studio/start)接入插件、设计工作流与页面并发布。发布完成后，在[我的应用](http://localhost:4317/#/apps)查看页面和办理待办。参见[操作与开发指南](docs/platform.md)和[工作流运行说明](docs/workflow-runtime.md)。
+从已登录的 DSH 侧栏打开 **Awareness**，在「管理面」接入插件、设计工作流与页面并发布。发布完成后，在「应用面 → 我的应用」查看页面和办理待办。参见[操作与开发指南](docs/platform.md)和[工作流运行说明](docs/workflow-runtime.md)。
 
-## 启动平台
+## 直接安装到已有 DSH
+
+安装版是单个 DSH Web 插件包 `@awareness/platform`。它在现有侧栏增加 Awareness，沿用宿主的地址、认证、模型目录、默认模型、会话、工具权限和工作区。使用 WSL / Linux、Node.js 24.24.0、pnpm 和 DSH 0.3.0-rc.2 或 0.3.0-rc.4。插件助手运行代码另需 `bwrap` 和 `prlimit`。
+
+已有安装包时，使用原来启动 DSH 的账户和环境，执行下列命令。请将路径换成实际的绝对路径。
+
+```bash
+dsh plugin --profile web add /absolute/path/awareness-platform-0.2.0.tgz
+```
+
+按原来的方式重启 DSH Web，从侧栏进入 **Awareness**。如果使用自定义 Web profile，将命令中的 `web` 换成对应名称。无需运行本仓库的启动脚本。下文的 4317 链接适用于原独立环境，安装版在原宿主地址上使用相同的 `#/studio/...` 和 `#/apps` 路由。
+
+从源码生成安装包时，在仓库根目录执行 `npm ci` 和 `npm run pack:plugin`。构建会打印 `.tgz` 的绝对路径。运行 `npm run test:install` 可在独立的临时 Web profile 中验证安装、打开页面、卸载和重装。详见[安装、数据目录和回归验证](plugins/platform/README.md)。
+
+## 发布独立的 DSH 应用插件
+
+在「应用发布」确认发布后，应用卡片可直接安装到当前 DSH，也可以下载 `.tgz` 安装到其他 DSH Web。应用有独立侧栏入口、事件接口、工作流执行器和数据库，目标主机无需安装 Awareness。详见[独立应用的安装、切换与验证](docs/standalone-apps.md)。
+
+## 启动独立开发环境
 
 在 WSL 的 Ubuntu-26.04 里运行以下命令。
 
@@ -34,21 +52,21 @@ wsl.exe -d Ubuntu-26.04 --cd /home/teamwork/Awareness -- ./start.sh --open
 
 ## 首次使用
 
-可以从[插件助手](http://localhost:4317/#/studio/builder)直接用对话创建、部署和更新数据源或处置流程插件。助手沿用 DSH 的默认会话预设和权限，支持流式对话、每个文件最多 1 GB 的附件、Bash 和网页读取。可以让助手直接编写 TypeScript 和测试。编译、测试及运行依赖 Linux 的 bubblewrap 和 prlimit。支持手动部署、按轮授权自动部署和可选 GitHub 同步。详见[插件助手使用说明](docs/plugin-builder.md)。
+可以从[插件助手](http://localhost:4317/#/studio/builder)直接用对话创建、部署和更新数据源或处置流程插件。助手沿用 DSH 的默认会话预设和权限，支持流式对话、每个文件最多 1 GB 的附件、Bash 和网页读取。可以让助手直接编写 TypeScript 和测试。编译、测试及运行依赖 Linux 的 bubblewrap 和 prlimit。手动部署和按轮授权自动部署都只在本地生效。插件和应用发布时共用[平台设置中的代码仓库](http://localhost:4317/#/studio/repository)，可在该页补同步。详见[插件助手使用说明](docs/plugin-builder.md)。
 
 1. 在服务器上[启用 DSH 业务插件](docs/platform.md#让-dsh-加载业务插件)，在[插件管理](http://localhost:4317/#/studio/plugins)中核对数据源和处置流程的能力。管理面按插件声明的类型自动发现，无需创建实例。
-2. 在[工作流编排](http://localhost:4317/#/studio/flows)配置条件和参数，在[页面设计](http://localhost:4317/#/studio/pages)选择组件和查询。也可从构建首页快速组装。
+2. 在[工作流编排](http://localhost:4317/#/studio/flows)配置条件和参数，在[页面设计](http://localhost:4317/#/studio/pages)通过模型对话和实时预览设计页面，也可从构建首页快速组装。
 3. 在[应用发布](http://localhost:4317/#/studio/manage)核对依赖、触发条件和页面后发布。应用面只显示已发布的内容。
 
 智能体和工作流从 DSH 读取模型目录。在左下角「设置 → 模型」配置提供商后，进入[智能体](http://localhost:4317/#/studio/agents)选择跟随 DSH 默认模型或固定指定模型。不配置模型也能运行固定规则、投递事件、处理审批和发布应用。详见[模型接入](docs/platform.md#模型接入)。
 
-## 宿主与插件
+## 独立开发环境的宿主与插件
 
 `./start.sh` 构建并通过 `dsh --profile awareness` 启动。官方 DSH 负责 Web、登录、会话、工作区和插件生命周期。Awareness 使用独立的 `DSH_HOME`。仓库中的 [profile 模板](profiles/awareness/cordis.patch.yml) 在启动时同步到数据目录。
 
 - [核心服务](server/main.ts) 提供事件投递、能力目录、持久化、调度和应用版本管理。[业务 API](server/api.ts) 和[管理 API](plugins/studio/host.ts) 通过 DSH 同一端口提供服务。
 - [内置清单](profiles/awareness/providers.json) 默认只登记基础组件。独立业务插件由 DSH 加载，可在 `$AWARENESS_DATA/plugins.patch.yml` 配置。插件通过 [awarenessPlugins](server/platform/discovery.ts) 声明类型与能力，随 DSH 插件卸载自动撤销。只安装可信代码。
-- [LangGraph.js 运行插件](plugins/workflow-runtime/host.ts) 处理执行、审批和恢复。[应用宿主](server/platform/app-host.ts) 按发布版本装配 DSH 应用插件，管理面可以独立关闭。
+- [LangGraph.js 运行插件](plugins/workflow-runtime/host.ts) 处理执行、审批和恢复。[应用打包器](server/platform/app-package.ts) 按发布版本生成独立 DSH 应用插件。
 - 保持本机使用。服务停止后可用 `AWARENESS_STUDIO=0 ./start.sh` 禁用管理面，或用 `AWARENESS_WEB=0 ./start.sh` 禁用 Web 界面。已认证的业务 API 与后台运行服务独立于界面。
 - [健康检查](http://localhost:4317/api/health) 提供 `mode`、`workflowEngine`、`modelConfigured` 和 `clients`。默认模式为 `core`。管理与应用接口要求 DSH 登录，当前是单机单用户，未提供多租户隔离和高可用。
 - 数据目录默认是 `.local/data`，请勿提交或公开。备份前先停服。检测到旧版演示库时核心模式会停止装载，避免混用。请先备份或指定独立的 `AWARENESS_DATA`。已创建的核心配置在正常重启后保留。

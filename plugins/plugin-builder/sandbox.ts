@@ -1,3 +1,4 @@
+import { installed } from '../../shared/installation'
 import { spawn } from 'node:child_process'
 import { createRequire } from 'node:module'
 import { dirname, join } from 'node:path'
@@ -9,8 +10,14 @@ import { ensure } from '../../shared/platform'
 import { registration, type Code, type Spec } from './contract'
 
 const base = dirname(fileURLToPath(import.meta.url))
-const compiler = dirname(createRequire(import.meta.url).resolve('typescript'))
-export const sdk = readFileSync(join(base, 'sdk.d.ts'), 'utf8')
+const compiler = installed
+  ? join(base, 'compiler')
+  : dirname(createRequire(import.meta.url).resolve('typescript'))
+declare const __APPLICATION_RUNTIME__: boolean
+export const sdk =
+  typeof __APPLICATION_RUNTIME__ !== 'undefined' && __APPLICATION_RUNTIME__
+    ? ''
+    : readFileSync(join(base, 'sdk.d.ts'), 'utf8')
 type Http = (method: string, body: unknown) => Promise<unknown>
 // 只挂载插件文件与 Node 运行库。编译和执行使用不同的挂载目录。
 function isolated(

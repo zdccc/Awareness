@@ -5,6 +5,44 @@ button.platform-link {
   font-size: 13px;
   padding: 6px 10px;
 }
+.repo-fields {
+  display: flex;
+  align-items: flex-end;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.repo-fields .st-field {
+  flex: 1 1 125px;
+}
+.repo-fields .st-field:first-child {
+  flex: 3 1 310px;
+}
+.studio dialog.st-confirm {
+  position: fixed;
+  inset: 0;
+  overflow-wrap: anywhere;
+  width: min(410px, 92vw);
+  border-radius: 14px;
+  padding: 22px;
+  margin: auto;
+  background: var(--paper);
+  color: var(--ink);
+  border: 1px solid var(--edge);
+}
+.st-confirm::backdrop {
+  background: rgb(0 0 0 / 0.45);
+}
+.st-confirm h2 {
+  font-size: 18px;
+}
+.st-confirm p {
+  color: var(--muted);
+  margin: 12px 0 20px;
+}
+.st-confirm .st-actions {
+  justify-content: flex-end;
+}
+
 .studio {
   min-width: 0;
 }

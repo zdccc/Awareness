@@ -12,6 +12,7 @@ import {
   Plus,
 } from 'lucide-react'
 import {
+  workspaceTools,
   nodeFields,
   type Flow,
   type Calculation,
@@ -304,7 +305,11 @@ export function NodeEditor({
     if (!ref) return
     const expr =
       n.kind === 'model'
-        ? '{{' + key + '}}'
+        ? (ref.value.slice(0, ref.selectionStart).endsWith('}}') ? '，' : '') +
+          '{{' +
+          key +
+          '}}' +
+          (ref.value.slice(ref.selectionEnd).startsWith('{{') ? '，' : '')
         : /^[a-zA-Z][a-zA-Z_0-9]*$/.test(key)
           ? 'input.' + key
           : 'input[' + JSON.stringify(key) + ']'
@@ -425,6 +430,34 @@ export function NodeEditor({
               <small>没有获准提供给模型的变量。</small>
             )}
             <small>点击变量插入提示词并授权。只发送已勾选的变量。</small>
+          </div>
+          <div className="wf-options">
+            <strong>
+              工作区工具 · {n.dshTools?.length ?? 0} / {workspaceTools.length}
+            </strong>
+            <div className="wf-tool-grid">
+              {workspaceTools.map(({ id, title }) => (
+                <label className="wf-check" key={id}>
+                  <input
+                    type="checkbox"
+                    checked={n.dshTools?.includes(id) ?? false}
+                    onChange={() => change({ ...n, dshTools: toggle(n.dshTools ?? [], id) })}
+                  />
+                  <span>
+                    {title} <code>{id}</code>
+                  </span>
+                </label>
+              ))}
+            </div>
+            <small>
+              试跑和正式运行均使用独立临时目录。input.json 只含已授权变量，节点结束后清空。最多调用 6
+              次。
+            </small>
+            {n.dshTools?.includes('bash') && (
+              <small>
+                Bash 可在临时目录内读写文件，即使未单独勾选文件工具。无法联网或访问项目目录。
+              </small>
+            )}
           </div>
           <div className="wf-options">
             <strong>只读工具</strong>

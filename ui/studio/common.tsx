@@ -1,3 +1,4 @@
+import { apiRoot } from '../../shared/installation'
 import { createContext, useContext, useEffect, useState, type ReactNode } from 'react'
 import { X, ChevronDown, Database, Workflow, Boxes, type LucideIcon } from 'lucide-react'
 import {
@@ -17,7 +18,7 @@ export function link(section: string, id = '') {
 export function uid() {
   return 'x' + crypto.randomUUID().slice(0, 12)
 }
-export async function api<T>(body: unknown, path = '/api/studio'): Promise<T> {
+export async function api<T>(body: unknown, path = apiRoot + '/studio'): Promise<T> {
   const preview =
     typeof body === 'object' && body !== null && 'type' in body && body.type === 'previewFlow'
   const r = await fetch(path, {

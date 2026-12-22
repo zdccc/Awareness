@@ -54,7 +54,15 @@ function capabilities(b: Bundle) {
   ) as PackageInfo['capabilities']
 }
 export class Registry {
-  private parts = new Map<string, { provider: string; role: string; b: Bundle }>()
+  private parts = new Map<
+    string,
+    { provider: string; role: string; b: Bundle; standaloneModule?: string }
+  >()
+  portable(id: string) {
+    return [...this.parts.values()]
+      .filter((p) => p.b.id === id)
+      .map(({ provider, role, standaloneModule }) => ({ provider, role, standaloneModule }))
+  }
   private removeGroup = new Map<string, () => void>()
   providers(id: string) {
     return [...this.parts.values()]
@@ -76,7 +84,7 @@ export class Registry {
       }))
       .sort((a, b) => a.provider.localeCompare(b.provider))
   }
-  provide(provider: string, role: string, b: Bundle) {
+  provide(provider: string, role: string, b: Bundle, standaloneModule?: string) {
     ensure(
       typeof provider === 'string' && provider.trim() && Object.hasOwn(groups, role),
       '未知 DSH 插件类型'
@@ -125,7 +133,7 @@ export class Registry {
       this.removeGroup.delete(b.id)
       if (parts.length) this.removeGroup.set(b.id, this.mount(combined))
     }
-    this.parts.set(provider, { provider, role, b })
+    this.parts.set(provider, { provider, role, b, standaloneModule })
     try {
       rebuild()
     } catch (e) {

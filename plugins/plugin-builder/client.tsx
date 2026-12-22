@@ -1,16 +1,13 @@
+import { apiRoot } from '../../shared/installation'
 import { useEffect, useRef, useState } from 'react'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '../web/panels'
 import {
-  GitBranch,
   ArrowUpRight,
   Send,
-  Check,
-  FileJson2,
   LoaderCircle,
   WandSparkles,
   Paperclip,
-  FileCode2,
   FolderOpen,
   X,
   Square,
@@ -25,14 +22,19 @@ export const inject = ['awarenessPanels']
 export function apply(ctx: Context) {
   ctx.effect(() => ctx.awarenessPanels.register({ builder: Builder }))
 }
-export type BuilderProps = { id?: string; models: ModelOption[]; refresh: () => Promise<void> }
+export type BuilderProps = {
+  id?: string
+  models: ModelOption[]
+  refresh: () => Promise<void>
+  publishButton: (plugin: Snapshot['history'][number]['plugin']) => React.ReactNode
+}
 type Space = Workspace & { code: Code }
 type Brief = Pick<Space, 'id' | 'kind' | 'target' | 'busy' | 'updated'> & { title: string }
-const send = <T,>(body: unknown) => api<T>(body, '/api/plugin-builder')
+const send = <T,>(body: unknown) => api<T>(body, apiRoot + '/plugin-builder')
 function transfer(id: string, file: File, progress: (n: number) => void, signal: AbortSignal) {
   return new Promise<void>((resolve, reject) => {
     const xhr = new XMLHttpRequest()
-    xhr.open('POST', '/api/plugin-builder/upload?' + new URLSearchParams({ id, name: file.name }))
+    xhr.open('POST', apiRoot + '/plugin-builder/upload?' + new URLSearchParams({ id, name: file.name }))
     xhr.setRequestHeader('Content-Type', 'application/octet-stream')
     xhr.responseType = 'json'
     const abort = () => xhr.abort()
@@ -111,7 +113,7 @@ function PromptCard({
   )
 }
 
-export function Builder({ id, models, refresh }: BuilderProps) {
+export function Builder({ id, models, refresh, publishButton }: BuilderProps) {
   const initial = id === 'process' ? 'process' : id === 'source' ? 'source' : 'auto'
   const cache = 'awareness:plugin-workspace:' + location.port + ':' + initial
   const [partial, stream] = useState('')
@@ -119,17 +121,15 @@ export function Builder({ id, models, refresh }: BuilderProps) {
   const cancelUpload = useRef<AbortController | null>(null)
   const [state, set] = useState<Snapshot>()
   const [workspace, show] = useState<Space>()
+  const [recent, listRecent] = useState<Brief[]>()
 
-  const [codeTab, tab] = useState<keyof Code>('source')
   const [model, pick] = useState('')
   const [prompt, write] = useState('')
   const [auto, toggle] = useState(false)
   const [loading, lock] = useState('')
   const [error, fail] = useState('')
-  const [status, notice] = useState('')
-  const [settings, configure] = useState(false)
-  const [url, repo] = useState('')
-  const [branch, ref] = useState('main')
+  const endDialog = useRef<HTMLDialogElement>(null)
+  const [updating, toggleUpdates] = useState(false)
   const log = useRef<HTMLDivElement>(null)
   const picker = useRef<HTMLInputElement>(null)
 
@@ -145,15 +145,12 @@ export function Builder({ id, models, refresh }: BuilderProps) {
   const spec = draft?.draft ?? current?.plugin
   const messages = workspace?.messages ?? []
   const files = workspace?.files ?? []
-  const checks = proposal?.checks
-  const code = workspace?.code
   const title = spec?.kind === 'process' ? '处置流程' : '数据源'
   const activity = workspace?.activity ?? []
   async function run(label: string, fn: () => Promise<void>) {
     if (loading) return
     lock(label)
     fail('')
-    notice('')
     try {
       await fn()
     } catch (e) {
@@ -175,18 +172,18 @@ export function Builder({ id, models, refresh }: BuilderProps) {
     const w = await send<Space>({ type: 'open', kind: mode, target })
     activate(w)
     pick(model)
-    tab('source')
     await reload()
     return w
   }
   function reset(mode: Space['kind'], target = '') {
+    toggleUpdates(false)
+    listRecent(undefined)
     if (!target) {
       show(undefined)
       sessionStorage.removeItem(cache)
       stream('')
       toggle(false)
       write('')
-      notice('')
       fail('')
       return
     }
@@ -220,7 +217,7 @@ export function Builder({ id, models, refresh }: BuilderProps) {
     if (!workspace?.busy) return
     let active = true
     stream('')
-    const events = new EventSource('/api/plugin-builder/events?id=' + workspace.id)
+    const events = new EventSource(apiRoot + '/plugin-builder/events?id=' + workspace.id)
     let revision = 0
     async function update() {
       const version = ++revision
@@ -233,10 +230,7 @@ export function Builder({ id, models, refresh }: BuilderProps) {
           events.close()
           stream('')
           await reload()
-          if (w.deployed) {
-            notice('已部署 ' + w.deployed)
-            await refresh()
-          }
+          if (w.deployed) await refresh()
         }
       } catch (e) {
         if (active) fail((e as Error).message)
@@ -275,8 +269,6 @@ export function Builder({ id, models, refresh }: BuilderProps) {
     set(s)
     const w = await send<Space>({ type: 'workspace', id: workspace!.id })
     show(w)
-    notice('已部署 ' + w.deployed)
-    await reload()
     await refresh()
   }
   function ask() {
@@ -315,126 +307,158 @@ export function Builder({ id, models, refresh }: BuilderProps) {
       }
     })
   }
-  function changeRepo(remove = false) {
-    void run('正在保存仓库', async () => {
-      const s = await send<Snapshot>({ type: 'configure', remote: remove ? null : { url, branch } })
-      set(s)
-      configure(false)
-      notice(remove ? '已断开远程仓库，本地版本保留' : '已保存仓库。部署时会自动同步全部待推送版本。')
-    })
-  }
-  const remote = state?.remote
   return (
     <>
-      <Title title="插件助手" sub="与 DSH 编码智能体一起读资料、改代码、跑测试，再部署到当前服务。">
+      <Title
+        title="插件助手"
+        sub={
+          spec
+            ? draft
+              ? '待部署 ' + spec.title + ' · ' + title
+              : '已部署 ' + spec.title + ' · v' + current?.plugin.version + ' · ' + title
+            : '与 DSH 编码智能体一起读资料、改代码、跑测试，再部署到当前服务。'
+        }
+      >
+        {draft ? (
+          <button
+            className="primary"
+            disabled={!!busy}
+            onClick={() => run('部署中', () => deploy(draft))}
+          >
+            {draft.affected.length ? '确认影响并部署' : '部署到当前 DSH'}
+          </button>
+        ) : current ? (
+          <>
+            {publishButton(current.plugin)}
+            <button onClick={() => link('plugins', current.plugin.kind)}>
+              查看{title}插件 <ArrowUpRight size={14} />
+            </button>
+          </>
+        ) : (
+          plugins.length > 0 && (
+            <button disabled={!!busy} aria-expanded={updating} onClick={() => toggleUpdates(!updating)}>
+              继续更新
+            </button>
+          )
+        )}
+        <button
+          disabled={!!busy || !state}
+          aria-expanded={!!recent}
+          onClick={() => {
+            toggleUpdates(false)
+            return recent
+              ? listRecent(undefined)
+              : run('读取工作区', async () => listRecent(await send<Brief[]>({ type: 'workspaces' })))
+          }}
+        >
+          <FolderOpen size={15} />
+          最近对话
+        </button>
         <button disabled={!!busy || !state} onClick={() => reset('auto')}>
           <Plus size={15} />
           新对话
         </button>
-        <button
-          disabled={!state || !!busy}
-          aria-expanded={settings}
-          onClick={() => {
-            repo(remote?.url ?? '')
-            ref(remote?.branch ?? 'main')
-            configure(!settings)
-          }}
-        >
-          <GitBranch size={16} />
-          {remote ? '仓库设置' : '配置 GitHub'}
-        </button>
+        {workspace && (
+          <button disabled={!!busy} onClick={() => endDialog.current?.showModal()}>
+            <X size={15} />
+            结束会话
+          </button>
+        )}
       </Title>
-      {settings && (
-        <Box title="GitHub 版本管理">
-          <div className="pb-git">
-            <label>
-              仓库地址
-              <input
-                value={url}
-                onChange={(e) => repo(e.target.value)}
-                placeholder="https://github.com/owner/repo.git"
-                autoComplete="off"
-              />
-            </label>
-            <label>
-              分支
-              <input value={branch} onChange={(e) => ref(e.target.value)} />
-            </label>
-            <button disabled={!!busy || !url || !branch} onClick={() => changeRepo()}>
-              保存仓库
-            </button>
-            {remote && (
-              <button disabled={!!busy} onClick={() => changeRepo(true)}>
-                断开仓库
-              </button>
-            )}
-          </div>
-          <p>
-            使用 WSL 已配置的 Git 凭据或
-            SSH。请勿输入令牌。保存后，每次部署会把插件包及待推送版本提交至该分支的 awareness-plugins
-            目录。Git 不收录对话和业务记录。
-          </p>
-        </Box>
-      )}
-      {remote && (
-        <div className="pb-status">
-          <GitBranch size={15} />
-          <span>
-            {remote.url} · {remote.branch}
-          </span>
-          <small>
-            {state?.pending
-              ? state.pending + ' 个版本待同步'
-              : state?.commit
-                ? '已同步 · ' + state.commit.slice(0, 8)
-                : '等待首次部署'}
-          </small>
-          {!!state?.pending && (
+      {recent && (
+        <Box title="最近对话">
+          <small>临时工作区闲置 24 小时后清理。切换对话不会部署插件。</small>
+          {!recent.length && <p>暂无可恢复的对话。</p>}
+          {recent.map((item) => (
             <button
-              disabled={!!busy}
+              key={item.id}
+              disabled={!!busy || item.id === workspace?.id}
               onClick={() =>
-                run('正在同步', async () => {
-                  const s = await send<Snapshot>({ type: 'sync' })
-                  set(s)
-                  if (!s.problem) notice('已同步到 GitHub')
+                run('恢复工作区', async () => {
+                  const next = await send<Space>({ type: 'workspace', id: item.id })
+                  stream('')
+                  write('')
+                  toggle(false)
+                  toggleUpdates(false)
+                  activate(next)
+                  listRecent(undefined)
                 })
               }
             >
-              立即同步
+              {item.title} · {item.id.slice(0, 8)}
+              {item.busy ? ' · 生成中' : ''}
             </button>
-          )}
+          ))}
+        </Box>
+      )}
+      <dialog className="st-confirm" ref={endDialog} aria-labelledby="pb-end-title">
+        <h2 id="pb-end-title">结束当前会话？</h2>
+        <p>这会清理临时文件和未部署的代码。已部署的版本和 DSH 会话日志会保留。</p>
+        <div className="st-actions">
+          <button onClick={() => endDialog.current?.close()}>取消</button>
+          <button
+            className="primary"
+            disabled={!!busy}
+            onClick={() => {
+              endDialog.current?.close()
+              if (workspace)
+                void run('清理工作区', async () => {
+                  await send({ type: 'close', id: workspace.id })
+                  reset('auto')
+                  listRecent(undefined)
+                  await reload()
+                })
+            }}
+          >
+            确认结束
+          </button>
+        </div>
+      </dialog>
+      {updating && (
+        <div className="st-actions">
+          {plugins.map(({ plugin: p }) => (
+            <button key={p.id} disabled={!!busy} onClick={() => reset(p.kind, p.id)}>
+              {p.title} · v{p.version}
+            </button>
+          ))}
         </div>
       )}
-      {status && (
-        <div role="status" className="pb-success">
-          <Check size={16} />
-          {status}
-        </div>
+      {draft && draft.affected.length > 0 && (
+        <p className="note warn">
+          以下应用锁定了旧版，已暂停自动部署。升级后请同步应用草稿并重新发布。{draft.affected.join('、')}
+        </p>
       )}
-      {(error || workspace?.error || state?.problem) && (
+      {draft && spec && (spec.mode === 'http' || (spec.mode === 'typescript' && spec.network)) && (
+        <p className="note warn">
+          需配置 AWARENESS_PLUGIN_{spec.id.toUpperCase().replaceAll('-', '_')}_URL
+        </p>
+      )}
+      {(error || workspace?.error) && (
         <p role="alert" className="note warn">
-          {error || workspace?.error || state?.problem}
+          {error || workspace?.error}
         </p>
       )}
       <div className="pb-grid">
         <Box>
           <div className="pb-log" role="log" ref={log} aria-label="插件开发对话">
-            <div className="pb-guide">
-              <strong>
-                <WandSparkles size={17} />
-                {current ? '想怎样调整「' + current.plugin.title + '」？' : '创建插件需要哪些信息？'}
-              </strong>
-              <p>直接描述想实现的功能，或上传接口文档和样例。可以先讨论需求，随时再开始写代码。</p>
-              <ul>
-                <li>
-                  <b>数据源</b>　数据来自哪里，有哪些字段，何时上报或如何查询。
-                </li>
-                <li>
-                  <b>处置流程</b>　输入参数、执行步骤、审批要求和预期回执。
-                </li>
-              </ul>
-              <p>我会按 DSH 规范编写 TypeScript 插件和测试，检查通过后由你确认部署。</p>
-            </div>
+            {!messages.length && (
+              <div className="pb-guide">
+                <strong>
+                  <WandSparkles size={17} />
+                  {current ? '想怎样调整「' + current.plugin.title + '」？' : '创建插件需要哪些信息？'}
+                </strong>
+                <p>直接描述想实现的功能，或上传接口文档和样例。可以先讨论需求，随时再开始写代码。</p>
+                <ul>
+                  <li>
+                    <b>数据源</b>　数据来自哪里，有哪些字段，何时上报或如何查询。
+                  </li>
+                  <li>
+                    <b>处置流程</b>　输入参数、执行步骤、审批要求和预期回执。
+                  </li>
+                </ul>
+                <p>我会按 DSH 规范编写 TypeScript 插件和测试，检查通过后由你确认部署。</p>
+              </div>
+            )}
             {messages.map((m, i) => (
               <div key={i} className={'pb-msg ' + m.role}>
                 {m.text}
@@ -464,6 +488,32 @@ export function Builder({ id, models, refresh }: BuilderProps) {
               upload(Array.from(e.dataTransfer.files))
             }}
           >
+            {transferInfo && (
+              <div className="pb-asset">
+                <span>
+                  {transferInfo.name} · {transferInfo.value}%
+                </span>
+                <progress max={100} value={transferInfo.value} />
+                <button onClick={() => cancelUpload.current?.abort()}>取消</button>
+              </div>
+            )}
+            {files.map((f) => (
+              <div key={f.name} className="pb-asset">
+                <span>{f.name}</span>
+                <small>{fileSize(f.size)}</small>
+                <button
+                  title={'移除 ' + f.name}
+                  disabled={!!busy}
+                  onClick={() =>
+                    run('移除文件', async () =>
+                      show(await send<Space>({ type: 'remove', id: workspace!.id, name: f.name }))
+                    )
+                  }
+                >
+                  <X size={14} />
+                </button>
+              </div>
+            ))}
             <textarea
               aria-label="插件需求"
               maxLength={12000}
@@ -543,226 +593,11 @@ export function Builder({ id, models, refresh }: BuilderProps) {
               disabled={!!busy}
               onChange={(e) => toggle(e.target.checked)}
             />
-            本轮测试通过后自动部署{remote ? '并同步到 GitHub' : ''}
+            本轮测试通过后自动部署到当前 DSH
           </label>
           {!available && <p className="note warn">请在 DSH 设置的「模型」中配置可用模型。</p>}
         </Box>
-        <div className="pb-side st-stack">
-          <Box title="临时工作区" extra={<FolderOpen size={17} />}>
-            <small>
-              {workspace
-                ? '会话 ' + workspace.id.slice(0, 8) + ' · 闲置 24 小时后清理'
-                : '发送消息或上传文件时创建独立会话。'}
-            </small>
-            {workspace?.preset && (
-              <small>
-                DSH · {workspace.preset} · {workspace.permission}
-              </small>
-            )}
-            <button
-              disabled={!!busy || !state}
-              className="pb-drop"
-              onClick={() => picker.current?.click()}
-              onDragOver={(e) => e.preventDefault()}
-              onDrop={(e) => {
-                e.preventDefault()
-                upload(Array.from(e.dataTransfer.files))
-              }}
-            >
-              <Paperclip size={15} />
-              添加参考文件
-            </button>
-            <small>单个文件最多 1 GB。文件保存在本会话工作区，模型可按需读取。请勿上传密钥。</small>
-            {transferInfo && (
-              <div className="pb-asset">
-                <span>
-                  {transferInfo.name} · {transferInfo.value}%
-                </span>
-                <progress max={100} value={transferInfo.value} />
-                <button onClick={() => cancelUpload.current?.abort()}>取消</button>
-              </div>
-            )}
-            {files.map((f) => (
-              <div key={f.name} className="pb-asset">
-                <span>{f.name}</span>
-                <small>{fileSize(f.size)}</small>
-                <button
-                  title={'移除 ' + f.name}
-                  disabled={!!busy}
-                  onClick={() =>
-                    run('移除文件', async () =>
-                      show(await send<Space>({ type: 'remove', id: workspace!.id, name: f.name }))
-                    )
-                  }
-                >
-                  <X size={14} />
-                </button>
-              </div>
-            ))}
-            {code && (code.source || code.tests) && (
-              <>
-                <div className="build-tabs pb-code">
-                  <button aria-pressed={codeTab === 'source'} onClick={() => tab('source')}>
-                    <FileCode2 size={14} />
-                    index.ts
-                  </button>
-                  <button aria-pressed={codeTab === 'tests'} onClick={() => tab('tests')}>
-                    index.test.ts
-                  </button>
-                </div>
-                <pre className="pb-code-view">{code[codeTab] || '等待写入…'}</pre>
-              </>
-            )}
-            {activity.length > 0 && (
-              <details className="pb-activity" open={workspace?.busy}>
-                <summary>工具与测试记录</summary>
-                {activity.map((t, i) => (
-                  <p key={i}>{t}</p>
-                ))}
-              </details>
-            )}
-            {checks && (
-              <div className="pb-success">
-                <Check size={15} />
-                编译通过 · {checks.assertions} 条断言通过
-              </div>
-            )}
-            {workspace && (
-              <details>
-                <summary>管理工作区</summary>
-                <p>结束会话将移除临时文件，保留已部署版本和 DSH 会话日志。</p>
-                <button
-                  disabled={!!busy}
-                  onClick={() =>
-                    run('清理工作区', async () => {
-                      await send({ type: 'close', id: workspace.id })
-                      show(undefined)
-                      sessionStorage.removeItem(cache)
-                      toggle(false)
-                      write('')
-                      await reload()
-                    })
-                  }
-                >
-                  结束会话并清理文件
-                </button>
-              </details>
-            )}
-          </Box>
-          {spec && (
-            <Box title={draft ? '待部署版本' : '已部署版本'} extra={<FileJson2 size={17} />}>
-              <strong>{spec.title}</strong>
-              <small>
-                @awareness/{spec.kind}-{spec.id}
-              </small>
-              <p>{spec.description}</p>
-              <div className="pb-meta">
-                {spec.kind === 'source'
-                  ? spec.topic
-                    ? '事件主题 · ' + spec.topic
-                    : '查询型数据源'
-                  : '操作 · ' + spec.id + ' · ' + (spec.policy === 'deny' ? '禁止执行' : '人工审批')}
-                {spec.mode === 'typescript' ? (
-                  spec.queries.map((q) => <div key={q.id}>查询 · {q.id}</div>)
-                ) : (
-                  <div>旧版声明插件</div>
-                )}
-              </div>
-              {Object.entries(spec.fields).map(([k, f]) => (
-                <div className="pb-field" key={k}>
-                  <span>
-                    {f.title} · {k}
-                  </span>
-                  <small>
-                    {f.type}
-                    {f.optional ? ' · 可选' : ''}
-                    {f.modelReadable ? ' · 模型可读' : ''}
-                  </small>
-                </div>
-              ))}
-              {(spec.mode === 'http' || (spec.mode === 'typescript' && spec.network)) && (
-                <p className="note warn">
-                  需配置 AWARENESS_PLUGIN_{spec.id.toUpperCase().replaceAll('-', '_')}_URL
-                </p>
-              )}
-              <details>
-                <summary>查看完整声明</summary>
-                <pre>{JSON.stringify(spec, null, 2)}</pre>
-              </details>
-              {draft && draft.affected.length > 0 && (
-                <p className="note warn">
-                  以下应用锁定了旧版，已暂停自动部署。升级后请同步应用草稿并重新发布。
-                  {draft.affected.join('、')}
-                </p>
-              )}
-              {draft && (
-                <button
-                  className="primary"
-                  disabled={!!busy}
-                  onClick={() => run('部署中', () => deploy(draft))}
-                >
-                  {draft.affected.length
-                    ? '确认影响并部署'
-                    : remote
-                      ? '部署并同步到 GitHub'
-                      : '部署到当前 DSH'}
-                </button>
-              )}
-              {current && (
-                <>
-                  <button onClick={() => link('plugins', current.plugin.kind)}>
-                    查看{title}插件
-                    <ArrowUpRight size={14} />
-                  </button>
-                  <details>
-                    <summary>版本记录</summary>
-                    {history
-                      .filter((r) => r.plugin.id === target)
-                      .map((r) => (
-                        <Version key={r.seq} seq={r.seq} plugin={r.plugin} />
-                      ))}
-                  </details>
-                </>
-              )}
-            </Box>
-          )}
-          {plugins.length > 0 && !draft && !current && (
-            <Box title="继续更新">
-              {plugins.map(({ plugin: p }) => (
-                <button key={p.id} disabled={!!busy} onClick={() => reset(p.kind, p.id)}>
-                  {p.title} · v{p.version}
-                </button>
-              ))}
-            </Box>
-          )}
-        </div>
       </div>
     </>
-  )
-}
-function Version({ seq, plugin }: { seq: number; plugin: Snapshot['history'][number]['plugin'] }) {
-  const [code, set] = useState<Code>()
-  return (
-    <details
-      onToggle={(e) => {
-        if (e.currentTarget.open && !code)
-          void send<Code>({ type: 'code', seq })
-            .then(set)
-            .catch(() => set({ source: '读取失败', tests: '' }))
-      }}
-    >
-      <summary>
-        v{plugin.version} · {plugin.title}
-      </summary>
-      <pre>{JSON.stringify(plugin, null, 2)}</pre>
-      {code?.source && (
-        <>
-          <strong>index.ts</strong>
-          <pre>{code.source}</pre>
-          <strong>index.test.ts</strong>
-          <pre>{code.tests}</pre>
-        </>
-      )}
-    </details>
   )
 }

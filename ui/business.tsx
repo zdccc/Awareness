@@ -1,3 +1,4 @@
+import { apiRoot } from '../shared/installation'
 import { createContext, useContext, useEffect, useState, useRef, type ReactNode } from 'react'
 import {
   ArrowRight,
@@ -17,7 +18,7 @@ import { api, Box, Choices, DataTable, Modal, Title, uid } from './studio/common
 import { Chart } from './studio/pages'
 import './applications.css'
 
-export const business = <T,>(body: unknown) => api<T>(body, '/api/apps')
+export const business = <T,>(body: unknown) => api<T>(body, apiRoot + '/apps')
 export function usePublished(activeView: boolean) {
   const [apps, set] = useState<AppListItem[]>(),
     [error, fail] = useState('')
@@ -388,7 +389,14 @@ function Inbox({ app }: { app: AppListItem }) {
             {r.review && (
               <div className="st-review">
                 <h3>{r.review.title}</h3>
-                <p>{Object.values(r.review.input).join(' · ')}</p>
+                <dl className="review-inputs">
+                  {Object.entries(r.review.input).map(([key, value]) => (
+                    <div key={key}>
+                      <dt>{r.review?.labels?.[key] ?? key}</dt>
+                      <dd>{String(value)}</dd>
+                    </div>
+                  ))}
+                </dl>
                 {app.writable && (
                   <div className="st-actions">
                     <button className="primary" disabled={busy} onClick={() => decide(r, true)}>

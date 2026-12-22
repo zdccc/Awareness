@@ -39,6 +39,28 @@ const model: Extract<Calculation, { kind: 'model' }> = {
   tools: ['items'],
 }
 const flow: Flow = { ...visualFlow('sample', '综合'), nodes: [code, model] }
+test('删除区分草稿和模板，检查旧版本及子流程引用，并持久化结果', async (t) => {
+  const { studio } = setup(t, () => assert.fail())
+  const template = { ...flow, nodes: [code] }
+  await studio.command({ type: 'flow', flow: template })
+  const remove = { type: 'deleteFlow', flow: template, draft: false }
+  const draft = { ...template, title: '修改中' }
+  await studio.command({ type: 'flowDraft', flow: draft })
+  await assert.rejects(studio.command(remove), /草稿/)
+  await assert.rejects(studio.command({ ...remove, draft: true }), /变更/)
+  await studio.command({ ...remove, draft: true, flow: draft })
+  assert.deepEqual(studio.bus.load('drafts', []), [])
+  const parent = {
+    ...visualFlow('parent', '上级流程'),
+    steps: [{ id: 'run', target: template.id, when: 'always', args: { subject: 'test', severity: 1 } }],
+  }
+  await studio.command({ type: 'flowDraft', flow: parent })
+  await assert.rejects(studio.command(remove), /上级流程/)
+  await studio.command({ ...remove, draft: true, flow: parent })
+  await studio.command(remove)
+  assert.deepEqual(studio.bus.load('flows', []), [])
+  await assert.rejects(studio.command(remove), /删除/)
+})
 function setup(t: TestContext, answer: (q: NodeQuestion) => unknown) {
   const db = new DatabaseSync(':memory:')
   t.after(() => db.close())
@@ -378,4 +400,44 @@ test('事件工具区分本次、先前及后续记录，保留顺序和权限�
   await studio.previewFlow(f, input)
   assert.equal(answers[3][0].eventContext, undefined)
   assert.deepEqual((await studio.query('changes.rows'))[0], sample)
+})
+
+test('工作区工具只允许逐项授权，不能伪造工具或越权读取', async (t) => {
+  const { studio } = setup(t, () => ({ tool: 'workspace:bash', input: { command: 'pwd' } }))
+  const sample = (dshTools: string[]) => ({ ...flow, nodes: [code, { ...model, dshTools }] })
+  await assert.rejects(studio.previewFlow(sample(['read']), input), /未授权/)
+  await assert.rejects(studio.previewFlow(sample(['unknown']), input), /未知工作区工具/)
+  const reader = setup(t, () => ({ tool: 'workspace:read', input: { file_path: '../outside' } }))
+  await assert.rejects(reader.studio.previewFlow(sample(['read']), input), /相对路径/)
+})
+test('工作区六个工具共用隔离目录，只接收授权变量，达到限额后收回', async (t) => {
+  const { existsSync } = await import('node:fs')
+  if (!existsSync('/usr/bin/bwrap')) return t.skip('需要 Bubblewrap')
+  const file_path = 'note.txt'
+  const steps: [string, Row, string][] = [
+    ['write', { file_path, content: '初稿' }, 'OK'],
+    ['edit', { file_path, old_string: '初稿', new_string: '完成' }, 'OK'],
+    ['glob', { pattern: '*.txt' }, './note.txt'],
+    ['grep', { pattern: '完成' }, 'note.txt:1:完成'],
+    ['read', { file_path }, '完成'],
+    ['bash', { command: 'cat input.json' }, JSON.stringify({ score: 31 })],
+  ]
+  const { studio } = setup(t, (q) => {
+    const i = q.results.length
+    if (i) {
+      const last = q.results[i - 1].rows[0]
+      assert.equal(last.exitCode, 0, String(last.stderr))
+      assert.ok(String(last.stdout).includes(steps[i - 1][2]))
+      assert.ok(!String(last.stdout).includes(input.subject))
+    }
+    if (i === steps.length) {
+      assert.deepEqual(q.tools, [])
+      return { value: '完成' }
+    }
+    return { tool: 'workspace:' + steps[i][0], input: steps[i][1] }
+  })
+  const sample = { ...flow, nodes: [code, { ...model, tools: [], dshTools: steps.map((s) => s[0]) }] }
+  const result = await studio.previewFlow(sample, input)
+  assert.equal(result.values?.decision, '完成')
+  assert.equal(result.calls, 7)
 })

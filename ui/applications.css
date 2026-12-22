@@ -447,3 +447,17 @@ button.app-title-link.bare {
 .core-empty .primary {
   margin-top: 24px;
 }
+.review-inputs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 28px;
+  margin: 12px 0 16px;
+}
+.review-inputs dt {
+  font-size: 12px;
+  color: var(--muted);
+}
+.review-inputs dd {
+  margin: 3px 0 0;
+  overflow-wrap: anywhere;
+}

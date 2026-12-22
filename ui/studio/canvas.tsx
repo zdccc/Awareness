@@ -282,14 +282,20 @@ export function FlowMap({
       clearTimeout(timer)
     }
   }, [])
-  const layout =
-    flow.mode + entry + compact + list.map((n) => n.id).join('/') + flow.steps.map((s) => s.id).join('/')
+  const autoLayout = ![...list, ...flow.steps].some((n) => n.position)
+  const layout = JSON.stringify([
+    flow.mode,
+    entry,
+    compact,
+    list.map((n) => [n.id, n.from]),
+    flow.steps.map((s) => [s.id, s.when, s.after]),
+  ])
   useEffect(() => {
-    if (![...list, ...flow.steps].some((n) => n.position)) {
+    if (autoLayout) {
       const timer = setTimeout(fit, 35)
       return () => clearTimeout(timer)
     }
-  }, [layout])
+  }, [layout, autoLayout])
   useEffect(() => {
     if (!notice) return
     const timer = setTimeout(() => tell(''), 3200)

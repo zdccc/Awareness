@@ -1,3 +1,4 @@
+import { apiRoot } from '../../shared/installation'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from '../../server/main'
@@ -13,8 +14,8 @@ import { sdk, type Build } from './sandbox'
 import { isolatedPlugin } from './runtime'
 import { ensure } from '../../shared/platform'
 
-import { command, checkSpec, type Spec, type Release, type Remote, type Snapshot } from './contract'
-import { publish, type Stored, type Published } from './git'
+import { command, checkSpec, type Spec, type Release, type Snapshot } from './contract'
+type Stored = { seq: number; plugin: Release; files: Record<string, string> }
 
 export const name = 'awareness-plugin-builder'
 export const inject = [
@@ -35,18 +36,9 @@ function json(data: unknown, status = 200) {
 export async function apply(ctx: Context) {
   const { studio } = ctx.awareness
   const db = studio.storage
-  const dir = resolve(process.env.AWARENESS_DATA || '.local/data', 'authored')
+  const dir = resolve(ctx.awareness.dir, 'authored')
 
   const active = new Map<string, { dispose(): unknown }>()
-  db.exec(`CREATE TABLE IF NOT EXISTS builder_versions(seq INTEGER PRIMARY KEY,id TEXT, spec TEXT, files TEXT);
- CREATE TABLE IF NOT EXISTS builder_settings(k TEXT PRIMARY KEY,v TEXT)`)
-  function get<T>(key: string, init: T): T {
-    const row = db.prepare('SELECT v FROM builder_settings WHERE k=?').get(key)
-    return row ? JSON.parse(String(row.v)) : init
-  }
-  function put(key: string, value: unknown) {
-    db.prepare('INSERT OR REPLACE INTO builder_settings VALUES(?,?)').run(key, JSON.stringify(value))
-  }
   function history() {
     return db
       .prepare('SELECT seq,spec FROM builder_versions ORDER BY seq DESC')
@@ -60,40 +52,9 @@ export async function apply(ctx: Context) {
   function latest(id: string) {
     return history().find((x) => x.plugin.id === id)
   }
-  function destination() {
-    return get<Remote | null>('remote', null)
-  }
-  function published(remote: Remote) {
-    return get<Published>(remote.url + '#' + remote.branch, { seq: 0, commit: '' })
-  }
   function status(): Snapshot {
-    const remote = destination(),
-      all = history(),
-      last = remote && published(remote)
-    return {
-      history: all,
-      remote,
-      commit: last?.commit ?? '',
-      pending: last ? all.filter((r) => r.seq > last.seq).length : 0,
-      problem: get('problem', ''),
-    }
-  }
-  async function sync() {
-    const remote = destination()
-    if (!remote) return
-    const last = published(remote)
-    const rows = history()
-      .filter((r) => r.seq > last.seq)
-      .reverse()
-      .map((r) => stored(r.seq))
-    if (!rows.length) return
-    try {
-      const sent = await publish(dir, remote, last, rows)
-      put(remote.url + '#' + remote.branch, sent)
-      put('problem', '')
-    } catch (e) {
-      put('problem', e instanceof Error ? e.message : '同步失败')
-    }
+    const { remote, commit, pending, problem } = studio.repository.status()
+    return { history: history(), remote, commit, pending, problem }
   }
   function verify(spec: Spec, prior?: Release) {
     checkSpec(spec, prior)
@@ -192,7 +153,6 @@ export async function apply(ctx: Context) {
         throw error
       }
     })
-    await sync()
   }
   const root = resolve(dir, '..', 'builder-workspaces')
   mkdirSync(root, { recursive: true, mode: 0o700 })
@@ -252,7 +212,7 @@ export async function apply(ctx: Context) {
   const live = registerIO(ctx, spaces, folder, save)
   let switching = false
   async function exclusive<T>(f: () => Promise<T>) {
-    ensure(!switching, '另一个部署或同步进行中，请稍后重试')
+    ensure(!switching, '另一个部署进行中，请稍后重试')
     switching = true
     try {
       return await f()
@@ -281,7 +241,7 @@ export async function apply(ctx: Context) {
   }
   ctx.effect(() =>
     ctx.connection.fetch.register({
-      path: '/api/plugin-builder',
+      path: apiRoot + '/plugin-builder',
       methods: ['POST'],
       requestBody: 'buffered',
       fetch: async (request) => {
@@ -291,19 +251,11 @@ export async function apply(ctx: Context) {
           const buf = await request.arrayBuffer()
           ensure(buf.byteLength <= 7_010_000, '单次请求过大')
           const parsed = command.safeParse(JSON.parse(new TextDecoder().decode(buf)))
-          ensure(parsed.success, '请检查工作区、文件名、部署参数或 GitHub 地址格式')
+          ensure(parsed.success, '请检查工作区、文件名或部署参数格式')
           const c = parsed.data
           await ctx.awareness.ready
           const ok = (result: unknown) => json({ result })
           if (c.type === 'status') return ok(status())
-          if (c.type === 'configure' || c.type === 'sync')
-            return await exclusive(async () => {
-              if (c.type === 'configure') {
-                put('remote', c.remote)
-                put('problem', '')
-              } else await sync()
-              return ok(status())
-            })
           if (c.type === 'code') {
             ensure(
               history().some((r) => r.seq === c.seq),

@@ -3,7 +3,8 @@ import type {} from '@deepseek-ai/dsh-host-webserver'
 import type {} from '@deepseek-ai/dsh-client-connection'
 import type {} from './main'
 import type {} from './web-events'
-import { readFileSync } from 'node:fs'
+import { getDshRuntimeVersion } from '@deepseek-ai/dsh-app-boot'
+import { installed, apiRoot } from '../shared/installation'
 import { sessionSummary } from './sessions'
 import { publishEntry } from './entry'
 
@@ -24,64 +25,69 @@ export default {
     'sessions',
   ],
   apply(ctx: Context) {
-    const entryReady = publishEntry(ctx)
+    const entryReady = installed ? undefined : publishEntry(ctx)
     const { engine, studio } = ctx.awareness
-    const version = JSON.parse(
-      readFileSync('node_modules/@deepseek-ai/dsh/package.json', 'utf8')
-    ).version
-    const port = ctx.webServer.port
-    const hosts = new Set(['localhost:' + port, '127.0.0.1:' + port])
-    ctx.on(
-      'webserver/request',
-      async (req, res, next) => {
-        res.setHeader('X-Content-Type-Options', 'nosniff')
-        res.setHeader('Referrer-Policy', 'no-referrer')
-        const host = req.headers.host
-        if (
-          !host ||
-          !hosts.has(host) ||
-          (req.headers.origin && req.headers.origin !== 'http://' + host)
-        ) {
-          res.writeHead(403)
-          res.end()
-          return
-        }
-        await next()
-      },
-      true
-    )
-
-    // 唯一允许匿名读取的业务路由。仅提供运行态，不回传业务数据和登录入口。
+    const version = getDshRuntimeVersion()
+    // 安装到已有 Web 宿主时，授权、TLS 和可信主机均由 DSH 处理。
+    if (!installed) {
+      const port = ctx.webServer.port
+      const hosts = new Set(['localhost:' + port, '127.0.0.1:' + port])
+      ctx.on(
+        'webserver/request',
+        async (req, res, next) => {
+          res.setHeader('X-Content-Type-Options', 'nosniff')
+          res.setHeader('Referrer-Policy', 'no-referrer')
+          const host = req.headers.host
+          if (
+            !host ||
+            !hosts.has(host) ||
+            (req.headers.origin && req.headers.origin !== 'http://' + host)
+          ) {
+            res.writeHead(403)
+            res.end()
+            return
+          }
+          await next()
+        },
+        true
+      )
+    }
+    // 仅独立 profile 使用匿名健康检查。安装版随宿主鉴权。
     ctx.effect(() =>
       ctx.webServer.register({
         kind: 'exact',
-        path: '/api/health',
-        auth: 'anonymous',
-        resource: async () =>
-          json({
-            ok: entryReady(),
+        path: apiRoot + '/health',
+        auth: installed ? 'required' : 'anonymous',
+        resource: async () => {
+          if (installed) await ctx.awareness.ready
+          const ready = entryReady?.() ?? true
+          return json({
+            ok: ready,
             app: 'Awareness',
             version,
-            clients: (await ctx.serial('awareness/client')) ?? [],
+            clients: installed
+              ? ctx.clientModules.graph().entries.map((e) => e.id)
+              : ((await ctx.serial('awareness/client')) ?? []),
             runtime: 'deepseek-harness',
-            profile: 'awareness',
+            profile: installed ? ctx.profileContext.name : 'awareness',
             mode: engine ? 'mock' : 'core',
             modelConfigured: !!studio.modelName?.(),
             workflowEngine: 'langgraph',
             management: process.env.AWARENESS_STUDIO !== '0',
             webServer: '@deepseek-ai/dsh-host-webserver',
-            authenticatedApi: entryReady() && !!ctx.connection.authentication,
+            authenticatedApi: ready && !!ctx.connection.authentication,
             agentLoop: !!ctx.agentLoop,
             sessions: !!ctx.sessions && !!ctx.sessionPersistence,
             tools: !!ctx.tools,
-          }),
+          })
+        },
       })
     )
 
     // Connection 的精确路由默认仅向已认证的 owner 开放。
     ctx.effect(() =>
       ctx.connection.fetch.register({
-        path: '/api/state',
+        path: apiRoot + '/state',
         methods: ['GET'],
         requestBody: 'buffered',
         fetch: async (request) => {
@@ -107,7 +113,7 @@ export default {
     )
     ctx.effect(() =>
       ctx.connection.fetch.register({
-        path: '/api/command',
+        path: apiRoot + '/command',
         methods: ['POST'],
         requestBody: 'buffered',
         fetch: async (request) => {
@@ -131,7 +137,7 @@ export default {
 
     ctx.effect(() =>
       ctx.connection.fetch.register({
-        path: '/api/apps',
+        path: apiRoot + '/apps',
         methods: ['POST'],
         requestBody: 'buffered',
         fetch: async (request) => {
@@ -151,6 +157,7 @@ export default {
         },
       })
     )
+    if (installed) return
     // 保留原有的按 ID 查询路径。只允许读取本平台研判记录已关联的会话。
     ctx.effect(() =>
       ctx.webServer.register({

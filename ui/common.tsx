@@ -24,6 +24,7 @@ import {
 } from 'lucide-react'
 import { createContext, useContext, useEffect, type ReactNode } from 'react'
 import { colors, sev, type Log, type State } from '../shared/model'
+import { appIdentity } from '../shared/installation'
 
 export type Dialog = {
   kind: string
@@ -44,6 +45,11 @@ export type AppCtx = {
 export const Store = createContext<AppCtx>(null!)
 export const useApp = () => useContext(Store)
 export function go(page: string) {
+  if (appIdentity) {
+    const section = page.split('/')[2] || ''
+    location.hash = '/dsh-app/' + appIdentity.key + '/' + section
+    return
+  }
   const business =
     /^#\/app\/risk(?:\/|$)/.test(location.hash) && /^(solution(s)?|tasks)(\/|$)/.test(page)
   location.hash = (business ? '/app/risk/' : '/') + page

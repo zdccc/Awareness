@@ -66,7 +66,7 @@ export type Screen = {
 }
 export type BusinessRun = Pick<Run, 'id' | 'at' | 'state' | 'title' | 'app'> & {
   summary: string
-  review?: { title: string; input: Row }
+  review?: { title: string; input: Row; labels?: Record<string, string> }
 }
 export const requests = { material: '申请补充材料', audit: '申请人工审计', ticket: '提交问题单' }
 export function newSpec(id: string, title: string): AppSpec {

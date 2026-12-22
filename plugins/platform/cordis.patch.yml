@@ -1,0 +1,27 @@
+# 仅增加 Awareness 所有的插件，不覆盖宿主已有的模型、工具、工作区、认证和 Web 配置。
+- insert:
+    - id: awareness-graph
+      name: '@awareness/platform/graph'
+    - id: awareness-platform
+      name: '@awareness/platform'
+      inject: [awarenessGraph, llm, sessions, agents, tools, agentLoop, sessionPersistence]
+      config:
+        dataDir: !!js "dshHomePath('awareness',ctx.profileContext.name)"
+        management: !!js process.env.AWARENESS_STUDIO !== '0'
+    - id: awareness-components
+      name: '@awareness/platform/components'
+      inject: [awareness, awarenessPlugins]
+    - id: awareness-api
+      name: '@awareness/platform/api'
+      inject: [awareness, webServer, clientModules, connection, connection.authentication, sessionPersistence, agentLoop, tools, sessions]
+    - id: awareness-plugin-builder
+      name: '@awareness/platform/builder'
+      inject: [awareness, awarenessPlugins, llm, connection, agents, sessions, sessionPersistence, agentLoop, tools, systemPrompt]
+    - id: awareness-studio
+      name: '@awareness/platform/studio'
+      inject: [awareness, connection]
+      disabled: !!js process.env.AWARENESS_STUDIO === '0'
+    - id: awareness-workflow-studio
+      name: '@awareness/platform/designer'
+      inject: [awareness]
+      disabled: !!js process.env.AWARENESS_STUDIO === '0'

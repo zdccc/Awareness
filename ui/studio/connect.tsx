@@ -19,6 +19,7 @@ import { compatible } from '../../shared/connections'
 import { type DiscoveredPlugin, type Operation, policies, effectivePolicy } from '../../shared/platform'
 import { StudioEmpty, Box, Choices, Entry, Modal, Title, link, useStudio } from './common'
 import { SourceDetail, QueryDetail } from './control'
+import { PublishPlugin } from './repository'
 import './build.css'
 
 const steps = [
@@ -357,6 +358,10 @@ export function PluginDirectory({ kind, builder }: { kind: ProviderKind; builder
                 <span className={p.enabled ? 'app-online' : 'app-draft'}>
                   {p.enabled ? '已启用' : '平台已停用'}
                 </span>
+                {(p.kind === 'source' || p.kind === 'process') &&
+                  p.provider === '@awareness/' + p.kind + '-' + p.id && (
+                    <PublishPlugin plugin={{ ...p, kind: p.kind }} />
+                  )}
               </div>
               {p.description && <p>{p.description}</p>}
               {!p.enabled ? (

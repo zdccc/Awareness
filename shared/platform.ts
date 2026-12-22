@@ -101,7 +101,14 @@ export type Calculation = {
   position?: { x: number; y: number }
 } & (
   | { kind: 'code'; code: string; share: boolean }
-  | { kind: 'model'; model: string; prompt: string; inputs: string[]; tools: string[] }
+  | {
+      kind: 'model'
+      model: string
+      prompt: string
+      inputs: string[]
+      tools: string[]
+      dshTools?: string[]
+    }
   | { kind: 'query'; query: string; column: string; share: boolean }
 )
 export type NodeQuestion = {
@@ -284,6 +291,26 @@ export type Run = {
   result: Row
   steps: number
 }
+export const workspaceTools: Required<Pick<Query, 'id' | 'title' | 'input'>>[] = [
+  { id: 'bash', title: '执行命令', input: { command: field('Bash 命令') } },
+  { id: 'read', title: '读取文件', input: { file_path: field('相对路径') } },
+  {
+    id: 'write',
+    title: '写入文件',
+    input: { file_path: field('相对路径'), content: field('完整文本') },
+  },
+  {
+    id: 'edit',
+    title: '替换文本',
+    input: {
+      file_path: field('相对路径'),
+      old_string: field('唯一的原文'),
+      new_string: field('新文本'),
+    },
+  },
+  { id: 'glob', title: '查找文件', input: { pattern: field('文件名通配符') } },
+  { id: 'grep', title: '搜索内容', input: { pattern: field('正则表达式') } },
+]
 export type ModelOption = { id: string; title: string }
 export const dshDefault = 'dsh:default'
 export function modelKey(provider: string, model: string) {
@@ -312,7 +339,9 @@ export type DecisionRequest = {
   evidence: Record<string, Row[]>
 }
 export type Question =
-  NodeQuestion | DecisionRequest | { kind: 'draft' | 'summary'; prompt: string; context: unknown }
+  | NodeQuestion
+  | DecisionRequest
+  | { kind: 'draft' | 'summary' | 'pageDesign' | 'flowDesign'; prompt: string; context: unknown }
 export type Ask = (model: string, req: Question) => Promise<unknown>
 export function effectivePolicy(policy: Policy, restriction?: Policy): Policy {
   const p = [policy, restriction]
@@ -333,6 +362,7 @@ export const runStates: Record<Run['state'], string> = {
 }
 export const completed = 'platform.workflow.completed'
 export type StudioData = {
+  repository?: import('./repository').RepositoryStatus
   runtime?: {
     engine: string
     model?: string

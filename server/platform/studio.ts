@@ -11,16 +11,17 @@ import {
   type Page,
   type PageDoc,
   type Flow,
-  type Board,
-  type Widget,
-  type Row,
 } from '../../shared/platform'
-import { Runtime } from './runtime'
+import { BusinessRuntime } from './business-runtime'
+import { Repository } from './repository'
+import { designPage } from './page-design'
+import { designFlow } from './flow-design'
 import type { Registry } from './registry'
 import { deadline } from './sources'
 
 const text = (v: unknown, n = 80) => typeof v === 'string' && !!v.trim() && v.length <= n
-export class Studio extends Runtime {
+export class Studio extends BusinessRuntime {
+  readonly repository: Repository
   modelName?: () => string | undefined
   modelOptions?: () => import('../../shared/platform').ModelOption[]
   refreshModels?: () => Promise<void>
@@ -28,12 +29,15 @@ export class Studio extends Runtime {
   apps?: import('./applications').Applications
   readonly pages: PageDoc[]
   readonly drafts: Flow[]
-  readonly audit: StudioData['audit']
-  constructor(reg: Registry, db: DatabaseSync, ask: Ask, clock?: () => number) {
+  constructor(reg: Registry, db: DatabaseSync, ask: Ask, clock?: () => number, authored?: string) {
     super(reg, db, ask, clock)
+    this.repository = new Repository(db, authored)
     this.pages = this.bus.load('pages', [])
     this.drafts = this.bus.load('drafts', [])
-    this.audit = this.bus.load('audit', [])
+  }
+  override async idle() {
+    await super.idle()
+    await this.repository.idle()
   }
   allPages() {
     const pages: PageDoc[] = structuredClone(this.pages)
@@ -51,6 +55,7 @@ export class Studio extends Runtime {
   }
   info(mode: 'catalog' | 'diagnostics' | 'info' = 'info'): StudioData {
     return {
+      repository: this.repository.status(),
       plugins: this.registry.discover(),
       applications: this.apps?.info(),
       catalog: this.registry.catalog(),
@@ -152,64 +157,6 @@ export class Studio extends Runtime {
     else this.pages.unshift(doc)
     this.bus.save('pages', this.pages)
   }
-  private filtered(w: Widget, rows: Row[]) {
-    if (!w.filter) return rows
-    const field = w.filter
-    return rows.filter((r) =>
-      w.op === 'gte'
-        ? Number(r[field]) >= Number(w.match)
-        : w.op === 'contains'
-          ? String(r[field] ?? '').includes(w.match!)
-          : String(r[field]) === w.match
-    )
-  }
-  async board(p: Page): Promise<Board> {
-    ensure(Array.isArray(p.widgets) && p.widgets.length <= 24, '组件过多')
-    const results: Board = Object.create(null)
-    const queries = new Map<string, Promise<Row[]>>()
-    await Promise.all(
-      p.widgets.map(async (w) => {
-        ensure(validKey(w.id), '组件编号无效')
-        try {
-          const kind = this.registry.get('views', w.view).kind
-          if (kind === 'text' || kind === 'button') {
-            results[w.id] = { rows: [] }
-            return
-          }
-          const key = JSON.stringify([w.query, w.params])
-          if (!queries.has(key)) queries.set(key, deadline(this.query(w.query, w.params), 5000))
-          const rows = this.filtered(w, await queries.get(key)!)
-          const material = (results[w.id] = {
-            rows: rows.slice(0, kind === 'table' || kind === 'feed' ? 100 : 5000),
-            value: '',
-          })
-          if (kind === 'metric')
-            material.value = String(
-              w.field ? rows.reduce((sum, v) => sum + Number(v[w.field!] || 0), 0) : rows.length
-            )
-          if (kind === 'summary')
-            material.value = String(
-              await deadline(
-                this.ask('local', {
-                  kind: 'summary',
-                  prompt: w.title,
-                  context: { total: rows.length, sample: rows.slice(0, 4) },
-                }),
-                10000
-              )
-            )
-        } catch (e) {
-          results[w.id] = { rows: [], error: e instanceof Error ? e.message : '数据不可用' }
-        }
-      })
-    )
-    return results
-  }
-  log(message: string) {
-    this.audit.unshift({ at: this.now(), message })
-    this.audit.length = Math.min(this.audit.length, 250)
-    this.bus.save('audit', this.audit)
-  }
   async draft(kind: string, prompt: string): Promise<Page | Flow> {
     ensure(
       (kind === 'page' || kind === 'flow') && text(prompt, 800),
@@ -240,14 +187,75 @@ export class Studio extends Runtime {
     this.log('AI 流程草稿 · ' + flow.title)
     return flow
   }
+  private deleteFlow(flow: Flow, draft: boolean) {
+    ensure(validKey(flow?.id) && typeof draft === 'boolean', '请指定要删除的草稿或模板')
+    const id = flow.id
+    const items = draft ? this.drafts : this.flows
+    const index = items.findIndex((item) => item.id === id)
+    if (!draft) {
+      ensure(!this.registry.owner(id), '插件提供的工作流不能直接删除')
+      ensure(!this.drafts.some((d) => d.id === id), '请先处理该模板的未发布草稿')
+    }
+    ensure(
+      index >= 0 && JSON.stringify(items[index]) === JSON.stringify(flow),
+      '流程已变更或删除，请刷新后重试'
+    )
+    if (!draft) {
+      const parent = [...this.drafts, ...this.flows, ...this.allFlows()].find((f) =>
+        f.steps.some((s) => s.target === id)
+      )
+      ensure(!parent, '请先解除工作流「' + parent?.title + '」中的引用')
+      const agent = [...this.agents, ...this.allAgents()].find((a) => a.flows.includes(id))
+      ensure(!agent, '请先解除智能体「' + agent?.title + '」中的引用')
+      const page = this.allPages()
+        .flatMap((p) => [p.draft, p.published])
+        .find((p) => p?.widgets.some((w) => w.target === id))
+      ensure(!page, '请先解除页面「' + page?.title + '」中的引用')
+      const app = this.apps?.usingFlow(id)
+      ensure(!app, '请先解除应用「' + app + '」中的引用并重新发布')
+      ensure(
+        !this.runs.some(
+          (r) =>
+            ['running', 'review', 'unknown'].includes(r.state) &&
+            r.todo.some((frame) => frame.target === id || frame.path.includes(id))
+        ),
+        '该工作流仍有未完成的任务'
+      )
+    }
+    this.bus.save(
+      draft ? 'drafts' : 'flows',
+      items.filter((_, i) => i !== index)
+    )
+    items.splice(index, 1)
+  }
   async command(c: any): Promise<unknown> {
+    if (c?.type === 'pageDesign') return designPage(this, c)
+    if (c?.type === 'flowDesign') return designFlow(this, c)
+    if (c?.destination !== undefined) this.repository.checkDestination(c.destination)
+    if (c?.type === 'repositoryConfigure') {
+      this.repository.configure(c.remote)
+      return true
+    }
+    if (c?.type === 'repositorySync') {
+      this.repository.sync()
+      return true
+    }
+    if (c?.type === 'pluginPublish') {
+      this.repository.publishPlugin(c)
+      return true
+    }
+    if (c?.type === 'applicationSync') {
+      ensure(this.apps, '应用服务未加载')
+      this.apps.sync(c.id, c.version)
+      return true
+    }
     if (c?.type === 'applicationPreview') {
       ensure(this.apps, '应用服务未加载')
       return this.apps.preview(c)
     }
     if (typeof c?.type === 'string' && c.type.startsWith('application')) {
       ensure(this.apps, '应用服务未加载')
-      return this.apps.change(c)
+      return this.apps.manage(c)
     }
     if (
       (c?.type === 'flow' || c?.type === 'previewFlow') &&
@@ -314,6 +322,9 @@ export class Studio extends Runtime {
       case 'agent':
         this.saveAgent(c.agent)
         break
+      case 'deleteFlow':
+        this.deleteFlow(c.flow, c.draft)
+        break
       case 'flowDraft': {
         this.validateDraft(c.flow)
         const drafts = [structuredClone(c.flow), ...this.drafts.filter((d) => d.id !== c.flow.id)]
@@ -355,6 +366,7 @@ export class Studio extends Runtime {
       agent: '保存智能体',
       flow: '保存流程模板',
       flowDraft: '保存工作流草稿',
+      deleteFlow: c.draft ? '删除工作流草稿' : '删除流程模板',
       rule: '调整授权',
       approve: c.yes ? '通过审批' : '拒绝审批',
       page: c.publish ? '保存页面模板' : '保存草稿',

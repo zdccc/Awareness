@@ -1,37 +1,31 @@
 import { checkSourceAccess } from './calculations'
 import { queryIds } from '../../shared/platform'
-import type { AppHost } from './app-host'
+import type { AppPublisher } from './app-package'
 import { compatible } from '../../shared/connections'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import type { Engine } from '../engine'
+import { PublishedApplications } from './business-runtime'
 import type { Studio } from './studio'
-import {
-  type Agent,
-  type Flow,
-  type Page,
-  type Row,
-  completed,
-  ensure,
-  validKey,
-} from '../../shared/platform'
+import { type Agent, type Flow, type Page, completed, ensure, validKey } from '../../shared/platform'
 import {
   changes,
   newSpec,
   requests,
   type AppAdmin,
   type AppSpec,
-  type BusinessRun,
   type Publication,
   type Definition,
-  type Release,
-  type Screen,
-  type AppListItem,
 } from '../../shared/applications'
 
 // 配置库的编辑不会改变应用版本。发布和订阅切换共用一个同步提交点。
-export class Applications {
-  private docs: Publication[]
-  private host?: AppHost
+export class Applications extends PublishedApplications<Studio> {
+  usingFlow(id: string) {
+    for (const doc of this.docs) {
+      for (const version of [doc.draft, doc.releases[0]]) {
+        if (version?.targets.includes(id)) return version.spec.title
+      }
+    }
+  }
   // 发布时锁定依赖版本。更新插件前列出正在使用该版本的应用。
   usingPlugin(id: string, version: string) {
     return this.docs
@@ -44,80 +38,27 @@ export class Applications {
       .sort()
   }
   installed() {
-    return this.host?.list() ?? []
+    return this.docs.flatMap((d) =>
+      d.enabled && d.releases[0]
+        ? [{ name: '@awareness/app-' + d.id, version: d.releases[0].version }]
+        : []
+    )
   }
-  async activate(host: AppHost) {
-    this.host = host
-    for (const d of this.docs) if (d.enabled && d.releases.length) await host.install(d.releases[0])
+  archive(id: string, version: number, install = false) {
+    ensure(this.publisher, '此模式不支持导出独立应用')
+    const doc = this.doc(id)
+    const release = doc.releases.find((r) => r.version === version)
+    ensure(release, '应用版本不存在')
+    if (install) ensure(doc.releases[0] === release, '请刷新并安装最新发布版本')
+    return this.publisher.export(release, install && doc.enabled)
   }
-  private deployed(d: Publication) {
-    const current = d.releases[0]
-    return current && this.host ? this.host.resolve(d.id, current.version) : current
-  }
-  async change(c: any) {
-    if (!this.host || !['applicationEnabled', 'applicationPublish'].includes(c.type))
-      return this.manage(c)
-    const prev = this.doc(c.id)
-    ensure(prev.revision === c.revision, '应用已被更新，请重新打开')
-    const old = prev.releases[0]
-    let staged: Release | undefined
-    if (c.type === 'applicationPublish') {
-      ensure(prev.draft, '请先保存应用草稿')
-      this.validate(prev.draft)
-      ensure(changes(old, prev.draft).length, '与线上版本相同')
-      staged = { ...prev.draft, version: (old?.version ?? 0) + 1, at: this.studio.now() }
-    } else if (c.enabled === true && !prev.enabled) {
-      ensure(old, '应用未发布')
-      this.validate(old)
-      staged = old
-    }
-    if (staged) await this.host.install(staged)
-    let meta: AppAdmin
-    try {
-      meta = this.manage(c, staged)
-    } catch (e) {
-      if (staged) await this.host.remove(prev.id, staged.version)
-      throw e
-    }
-    if (old && (!meta.enabled || (staged && old.version !== staged.version)))
-      await this.host.remove(prev.id, old.version)
-    if (staged && !meta.enabled) await this.host.remove(prev.id, staged.version)
-    return meta
-  }
-
   constructor(
-    private studio: Studio,
-    private engine?: Engine
+    studio: Studio,
+    engine?: Engine,
+    private publisher?: AppPublisher
   ) {
-    this.prepareRequestTable()
-    if (engine)
-      engine.authorizeApplication = (task) => {
-        const ref = task.application!
-        const live = this.resolve(ref.id)
-        ensure(live.spec.writable && live.spec.request === task.action, '申请权限已变更，请重新核对')
-        for (const op of ['response.request', 'response.' + task.action])
-          ensure(studio.effective(studio.operation(op)) !== 'deny', '流程授权已撤销')
-      }
-    this.docs = studio.bus.load<Publication[]>('apps', [])
+    super(studio, engine)
     if (engine && !this.docs.length) this.bootstrap()
-    studio.published = (id, v) => this.resolve(id, v)
-    studio.checkGrant = (r, target, agent, root) => {
-      const live = this.resolve(r.spec.id)
-      ensure(r.targets.includes(target) && live.targets.includes(target), '应用已撤销流程或动作授权')
-      if (agent)
-        ensure(
-          live.agents.some((a) => a.id === agent && a.enabled && a.flows.includes(root ?? target)),
-          '智能体授权已撤销'
-        )
-    }
-    studio.subscribers = (topic) =>
-      this.docs.flatMap((doc) => {
-        const r = this.deployed(doc)
-        if (!doc.enabled || !r) return []
-        return r.agents
-          .filter((a) => a.enabled && a.topics.includes(topic))
-          .map((a) => doc.id + ':' + r.version + ':' + a.id)
-      })
   }
   private bootstrap() {
     const s = this.studio
@@ -293,14 +234,6 @@ export class Applications {
     )
     return { spec, pages: boards, agents: subscribers, flows, targets: [...targets], versions }
   }
-  private dependencies(r: Definition) {
-    const reg = this.studio.registry
-    for (const [id, v] of Object.entries(r.versions))
-      ensure(
-        reg.packages.get(id)?.version === v && !reg.disabled.has(id),
-        '插件已停用或版本不匹配 ' + id
-      )
-  }
   private validate(r: Definition) {
     const s = this.studio,
       reg = s.registry
@@ -386,6 +319,7 @@ export class Applications {
     if (!r) return ['请先保存草稿']
     try {
       this.validate(r)
+      this.publisher?.check(r)
       return []
     } catch (e) {
       return [(e as Error).message]
@@ -397,23 +331,6 @@ export class Applications {
     const r = d.draft ?? d.releases[0]
     this.validate(r)
     return this.screen(r, c.page)
-  }
-  private doc(id: string) {
-    const doc = this.docs.find((d) => d.id === id)
-    ensure(doc, '应用不存在')
-    return doc
-  }
-  private resolve(id: string, version?: number) {
-    const d = this.doc(id)
-    const live = this.deployed(d)
-    ensure(live, '应用未发布或已停用')
-    const r =
-      version === undefined || version === live.version
-        ? live
-        : d.releases.find((r) => r.version === version)
-    ensure(d.enabled && r, '应用未发布或已停用')
-    this.dependencies(r)
-    return r
   }
   private meta(doc: Publication): AppAdmin {
     const r = doc.draft ?? doc.releases[0]
@@ -431,7 +348,16 @@ export class Applications {
   info() {
     return this.docs.map((d) => this.meta(d))
   }
-  manage(c: any, stage?: Release) {
+  sync(id: string, version: number) {
+    const release = this.doc(id).releases[0]
+    ensure(release && release.version === version, '应用版本已变化，请刷新后重试')
+    ensure(
+      this.studio.repository.application(id, version),
+      '该版本没有独立发布包，请从发布记录下载或重新发布'
+    )
+    this.studio.repository.sync({ kind: 'app', id })
+  }
+  manage(c: any) {
     const prev = this.docs.find((d) => d.id === c.id)
     ensure((prev?.revision ?? 0) === c.revision, '应用已被更新，请重新打开')
     ensure(prev || c.type === 'applicationDraft', '应用不存在')
@@ -459,7 +385,7 @@ export class Applications {
         this.validate(doc.draft)
         ensure(changes(doc.releases[0], doc.draft).length, '与线上版本相同')
         const version = (doc.releases[0]?.version ?? 0) + 1
-        doc.releases.unshift(stage ?? { ...doc.draft, version, at: this.studio.now() })
+        doc.releases.unshift({ ...doc.draft, version, at: this.studio.now() })
         delete doc.draft
         note = '发布应用 v' + version
         break
@@ -478,163 +404,11 @@ export class Applications {
     const next = prev ? this.docs.map((d) => (d.id === doc.id ? doc : d)) : [...this.docs, doc]
     this.studio.bus.transaction(() => {
       this.studio.bus.save('apps', next)
+      if (c.type === 'applicationPublish') this.publisher?.publish(doc.releases[0])
       this.studio.log(note + ' · ' + doc.id)
     })
     this.docs = next
+    if (c.type === 'applicationPublish') this.studio.repository.sync({ kind: 'app', id: doc.id })
     return this.meta(doc)
-  }
-  private list(r: Release): AppListItem {
-    const { id, title, writable, request, reviewer } = r.spec
-    const pending = this.studio.runs.filter((run) => run.app?.id === id && run.state === 'review').length
-    return {
-      id,
-      title,
-      version: r.version,
-      writable,
-      request,
-      reviewer,
-      pending,
-      pages: r.pages.map(({ id, title }) => ({ id, title })),
-    }
-  }
-  private page(r: Definition, id: string) {
-    const page = r.pages.find((p) => p.id === id)
-    ensure(page, '页面不属于此应用')
-    return page
-  }
-  async screen(r: Definition, id: string): Promise<Screen> {
-    const p = this.page(r, id),
-      s = this.studio
-    const board = await s.board(p)
-    const widgets = p.widgets.map((w) => {
-      const kind = s.registry.get('views', w.view).kind
-      const fields = kind === 'table' ? s.registry.get('queries', w.query).fields : undefined
-      const action =
-        kind === 'button' && w.target
-          ? s.deployment.run({ ...r, version: 0, at: 0 }, () => s.operation(w.target!).title)
-          : undefined
-      return {
-        id: w.id,
-        title: w.title,
-        width: w.width,
-        kind,
-        fields,
-        field: w.field,
-        page: w.page,
-        text: w.text,
-        action,
-        solution: kind === 'table' && w.query === 'risk.solutions',
-      }
-    })
-    return { title: p.title, board, widgets }
-  }
-  private history(id: string): BusinessRun[] {
-    const idForApp = id
-    return this.studio.runs
-      .filter((r) => r.app?.id === id)
-      .map((r) => {
-        const { id, title, state, at, app, result } = r
-        const frame = r.todo[0]
-        const node =
-          this.doc(idForApp)
-            .releases.find((v) => v.version === app?.version)
-            ?.flows.find((f) => f.id === frame?.target) ??
-          this.studio.registry.list('actions').find((f) => f.id === frame?.target) ??
-          this.studio.registry.list('workflows').find((f) => f.id === frame?.target)
-        return {
-          id,
-          title,
-          state,
-          at,
-          app,
-          summary: String(
-            result.summary ?? (state === 'unknown' ? '结果待核实，请联系管理员并提供运行编号。' : '')
-          ),
-          review:
-            state === 'review' && frame
-              ? { title: node?.title ?? frame.target, input: frame.input }
-              : undefined,
-        }
-      })
-  }
-  async business(c: any): Promise<unknown> {
-    const s = this.studio
-    if (c.type === 'list')
-      return this.docs.flatMap((d) => {
-        const r = this.deployed(d)
-        return d.enabled && r ? [this.list(r)] : []
-      })
-    const app = this.resolve(c.id)
-    ensure(app.version === c.version, '应用已有新版本，请重新打开')
-    if (c.type === 'screen') return this.screen(app, c.page)
-    if (c.type === 'history') return this.history(c.id)
-    ensure(app.spec.writable, '当前应用仅可查看')
-    if (c.type === 'riskCommand') {
-      ensure(this.engine && app.spec.id === 'risk', '没有业务权限')
-      const input = c.input
-      ensure(
-        input && ['task', 'tag', 'confirm', 'assess'].includes(input.type) && !input.application,
-        '没有操作权限'
-      )
-      if (input.type === 'task')
-        ensure(
-          ['approve', 'reject', 'claim', 'complete', 'reconcile'].includes(input.op),
-          '不支持该操作'
-        )
-      const message = await this.engine.command(input)
-      return { message, state: this.engine.data }
-    }
-    if (c.type === 'decision') {
-      ensure(
-        typeof c.yes === 'boolean' && s.runs.some((r) => r.id === c.run && r.app?.id === c.id),
-        '该审批不属于此应用'
-      )
-      await s.approve(c.run, c.yes)
-      s.log('应用审批 · ' + c.id + ' · ' + c.run)
-      return true
-    }
-    ensure(c.type === 'invoke', '未知应用操作')
-    const page = this.page(app, c.page)
-    const w = page.widgets.find((w) => w.id === c.widget)
-    ensure(w, '操作未绑定')
-    let target: string, input: Row
-    const kind = s.registry.get('views', w.view).kind
-    if (kind === 'button') {
-      ensure(w.target, '未绑定流程')
-      target = w.target
-      input = w.input ?? {}
-    } else {
-      ensure(kind === 'table' && w.query === 'risk.solutions' && app.spec.request, '没有可用的行操作')
-      ensure(
-        (await s.board({ id: page.id, title: page.title, widgets: [w] }))[w.id]?.rows.some(
-          (row) => row.sid === c.sid
-        ),
-        '该方案不在页面数据范围内'
-      )
-      if (this.engine) {
-        const state = this.engine.data
-        const sol = state.solutions.find((x) => x.id === c.sid)
-        const service = state.services.find((x) => x.id === c.service && sol?.services.includes(x.id))
-        ensure(service && service.version === c.serviceVersion, '服务已变化，请重新选择版本')
-        ensure(s.effective(s.operation('response.' + app.spec.request)) !== 'deny', '该处置动作已禁止')
-      }
-      target = 'response.request'
-      input = { sid: c.sid, service: c.service, version: c.serviceVersion }
-    }
-    ensure(validKey(c.key), '操作编号无效')
-    ensure(app.targets.includes(target), '未授权工作流')
-    const key = 'app-' + randomUUID()
-    const token = JSON.stringify([c.id, c.version, c.page, c.widget, input, c.key])
-    const old = s.storage.prepare('SELECT run FROM app_requests WHERE token=?').get(token)
-    if (old) return { id: old.run, duplicate: true }
-    s.storage.prepare('INSERT INTO app_requests VALUES(?,?)').run(token, key)
-    const result = await s.deployment.run(app, () => s.startFlow(target, input, key))
-    s.log('应用操作 · ' + app.spec.title + ' v' + app.version + ' · ' + result.id)
-    return { id: key, state: result.state, summary: result.result.summary ?? result.trace.at(-1) }
-  }
-  private prepareRequestTable() {
-    this.studio.storage.exec(
-      'CREATE TABLE IF NOT EXISTS app_requests(token TEXT PRIMARY KEY,run TEXT NOT NULL)'
-    )
   }
 }

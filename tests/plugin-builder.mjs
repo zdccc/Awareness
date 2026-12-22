@@ -1,5 +1,5 @@
 // DSH 官方适配器、临时 profile、回环推理与本地裸 Git 仓库。禁止访问真实远端。
-import { launchTestProfile } from './fixtures/dsh-profile.mjs'
+import { launchTestProfile, openSettings } from './fixtures/dsh-profile.mjs'
 import { createServer } from 'node:http'
 import { appendFileSync, rmSync, existsSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
@@ -7,6 +7,7 @@ import { resolve, join } from 'node:path'
 import { once } from 'node:events'
 import assert from 'node:assert/strict'
 import { chromium } from 'playwright'
+import { verifyApplication } from './standalone.mjs'
 
 const regular = [],
   calls = [],
@@ -51,8 +52,9 @@ const endpoint = createServer(async (req, res) => {
   const idx = messages.findLastIndex(
     (m) => m.role === 'user' && JSON.stringify(m).includes('当前工作区信息')
   )
-  if (idx < 0) {
-    regular.push({ model, messages, tools })
+  // Web 的标题生成等后台请求也会引用用户消息，但不携带助手工具。
+  if (idx < 0 || !tools?.some((t) => t.function.name === 'test_plugin')) {
+    if (tools?.length) regular.push({ model, messages, tools })
     res.writeHead(200, { 'content-type': 'text/event-stream' })
     for (const [delta, finish_reason] of [
       [{ role: 'assistant', content: '工具对照完成' }, null],
@@ -211,8 +213,17 @@ const endpoint = createServer(async (req, res) => {
 })
 endpoint.listen(0, '127.0.0.1')
 await once(endpoint, 'listening')
-const { start, stop, api, post, dir, base } = await launchTestProfile()
-const file = join(dir, 'harness/profiles/awareness/cordis.patch.yml')
+const {
+  start,
+  stop,
+  api,
+  post,
+  dir,
+  base,
+  profilePatch: file,
+  modelId,
+  apiRoot,
+} = await launchTestProfile()
 
 const remote = join(dir, 'remote.git')
 const url = 'https://github.com/awareness-tests/isolated.git'
@@ -231,7 +242,7 @@ const profile = {
 }
 process.env.AWARENESS_PLUGIN_STOCK_URL = 'http://127.0.0.1:' + endpoint.address().port + '/inventory'
 process.env.AWARENESS_PLUGIN_RECEIVE_URL = 'http://127.0.0.1:' + endpoint.address().port + '/ledger'
-const path = '/api/plugin-builder'
+const path = apiRoot + '/plugin-builder'
 async function builder(data) {
   const response = await api.post(path, { data })
   const reply = await response.json()
@@ -239,6 +250,19 @@ async function builder(data) {
   return reply.result
 }
 const status = () => builder({ type: 'status' })
+async function settled() {
+  for (let i = 0; i < 120; i++) {
+    const { repository } = await post({ type: 'catalog' })
+    if (!repository.syncing) return repository
+    await new Promise((resolve) => setTimeout(resolve, 100))
+  }
+  throw Error('等待 Git 超时')
+}
+async function releaseLatest(snapshot) {
+  const { kind, id, version } = snapshot.history[0].plugin
+  await post({ type: 'pluginPublish', kind, id, version })
+  return settled()
+}
 let browser
 try {
   await start(true)
@@ -257,7 +281,7 @@ try {
     file,
     '- ' +
       JSON.stringify({
-        id: 'agent-model-selection',
+        id: modelId,
         name: '@deepseek-ai/dsh-agent-default-model',
         config: { provider: 'local-fixture', model: 'author' },
       }) +
@@ -267,7 +291,10 @@ try {
   assert.equal((await status()).history.length, 0)
   assert.equal((await fetch(base + path, { method: 'POST', redirect: 'manual' })).status, 401)
   await assert.rejects(
-    builder({ type: 'configure', remote: { url: 'https://token@github.com/a/b', branch: 'main' } }),
+    post({
+      type: 'repositoryConfigure',
+      remote: { url: 'https://token@github.com/a/b', branch: 'main' },
+    }),
     /仓库|格式|GitHub/
   )
   await assert.rejects(builder({ type: 'deploy', draft: { ...source, id: '../test' }, base: 0 }), /格式/)
@@ -308,7 +335,7 @@ try {
       await page.screenshot({ path: '.local/builder-' + key + '.jpg', quality: 85 })
   }
   const mode = async (dark) => {
-    await button('设置').click()
+    await openSettings(page)
     await button(dark ? '深色' : '浅色').click()
     await page.waitForFunction((d) => document.body.hasAttribute('data-ds-dark-theme') === d, dark)
     await page.keyboard.press('Escape')
@@ -429,20 +456,44 @@ try {
   assert.equal(fresh.kind, 'auto')
   assert.equal(fresh.preset, 'standard')
   assert.equal(fresh.permission, 'workspace-write')
-  assert.ok(calls.some(c=>c.messages.some(m=>m.role==='tool'&&/先讨论/.test(JSON.stringify(m.content)))))
-  assert.equal(calls.some(c=>c.messages.some(m=>m.role==='tool'&&/never-approved/.test(JSON.stringify(m.content)))),false)
+  assert.ok(
+    calls.some((c) =>
+      c.messages.some((m) => m.role === 'tool' && /先讨论/.test(JSON.stringify(m.content)))
+    )
+  )
+  assert.equal(
+    calls.some((c) =>
+      c.messages.some((m) => m.role === 'tool' && /never-approved/.test(JSON.stringify(m.content)))
+    ),
+    false
+  )
   assert.ok(fresh.proposal.checks.tools.includes('write'))
   assert.equal(fresh.proposal.checks.session, origin.id)
   assert.equal(fresh.messages.length, 4)
   await button('部署到当前 DSH').click()
   await panel
-    .locator('.pb-success')
+    .locator('.st-title')
     .filter({ hasText: /已部署 到货提醒/ })
     .first()
     .waitFor()
   assert.equal(calls[0].model, 'author')
   assert.equal((await status()).history[0].plugin.id, source.id)
-  await button('配置 GitHub').click()
+  assert.equal(await panel.locator('.pb-side,.pb-code-view,.pb-status').count(), 0)
+  assert.ok(
+    await panel
+      .locator('.pb-grid')
+      .evaluate((el) => el.firstElementChild.clientWidth >= el.clientWidth - 4)
+  )
+  await button('结束会话').click()
+  await panel
+    .getByRole('dialog', { name: '结束当前会话？' })
+    .getByRole('button', { name: '取消' })
+    .click()
+  await button('发布').click()
+  await button('确认发布').click()
+  await button('已发布 · 配置仓库').waitFor()
+  await button('平台设置').click()
+  await button('代码仓库').click()
   await page.getByLabel('仓库地址', { exact: true }).fill(url)
   await button('保存仓库').click()
   await button('立即同步').click()
@@ -451,34 +502,52 @@ try {
   git('init', '--bare', '-q', '-b', 'main', remote)
   await button('立即同步').click()
   await page.getByText(/已同步 ·/).waitFor()
+  await snap('repo')
+  await goto('builder')
+  await button('结束会话').waitFor()
   await prompt.fill('改名为到货通知，新增可选备注')
   await page.getByRole('checkbox', { name: /自动部署/ }).check()
   await button('发送').click()
   await panel
-    .locator('.pb-success')
+    .locator('.st-title')
     .filter({ hasText: /已部署 到货通知/ })
     .first()
     .waitFor()
+  assert.equal(git('--git-dir', remote, 'rev-list', '--count', 'main'), '1')
+  assert.equal((await status()).pending, 0)
+  await button('发布').click()
+  await button('确认发布').click()
+  await panel.getByText('已同步', { exact: true }).waitFor()
   assert.equal(calls.at(-1).current.id, 'arrival')
   assert.ok(calls.at(-1).messages.filter((m) => m.role === 'user').length >= 3)
   await button('新对话').click()
   await prompt.fill('再创建一个需要审批的收货登记流程')
   await button('发送').click()
-  await button('部署并同步到 GitHub').click()
+  await button('部署到当前 DSH').waitFor()
+  await button('新对话').click()
+  await button('最近对话').click()
+  await page.getByRole('button', { name: /再创建一个需要审批的收货登记流程/ }).click()
+  await button('部署到当前 DSH').click()
   await panel
-    .locator('.pb-success')
+    .locator('.st-title')
     .filter({ hasText: /已部署 收货登记/ })
     .first()
     .waitFor()
   assert.match(JSON.stringify(calls.at(-1).messages), /未声明字段 extra/)
+  assert.equal((await status()).pending, 0)
+  assert.equal(git('--git-dir', remote, 'rev-list', '--count', 'main'), '2')
   await snap('receipt')
-  await button('新对话').click()
-  await panel.getByText('继续更新', { exact: true }).waitFor()
+  await button('结束会话').click()
+  await button('确认结束').click()
+  await button('继续更新').click()
   await panel.getByRole('button', { name: /收货登记 · v1/ }).click()
   await panel.getByText('想怎样调整「收货登记」？', { exact: true }).waitFor()
   await button('查看处置流程插件').click()
   await panel.getByText('@awareness/process-register', { exact: true }).waitFor()
   assert.equal(await panel.getByText('@awareness/source-arrival', { exact: true }).count(), 0)
+  await button('发布').click()
+  await button('确认发布').click()
+  await panel.getByText('已同步', { exact: true }).waitFor()
   await button('全部').click()
   await panel.getByText('@awareness/source-arrival', { exact: true }).waitFor()
   assert.equal(await panel.locator('.discovery-head').count(), 2)
@@ -541,7 +610,48 @@ try {
   assert.equal(run.state, 'review')
   await post({ type: 'approve', id: run.id, yes: true })
   assert.deepEqual(await post({ type: 'query', id: 'register.records' }), [input])
-  await post({ type: 'applicationPublish', id: d.id, revision: d.revision })
+  await goto('manage/' + d.id)
+  await button('检查与发布').click()
+  await button('确认发布 v1').click()
+  await page.waitForURL('**/#/app/' + d.id + '**')
+  const appResult = await settled()
+  assert.equal(appResult.pending, 0, appResult.problem)
+  const archive = join(dir, 'independent.tgz')
+  await goto('manage')
+  const downloading = page.waitForEvent('download', { timeout: 10000 })
+  await button('下载独立插件').click()
+  const download = await downloading
+  await download.saveAs(archive)
+  assert.match(download.suggestedFilename(), /1\.0\.0\.tgz$/)
+  assert.equal(
+    (
+      await fetch(base + apiRoot + '/application-package?id=' + d.id + '&version=1', {
+        redirect: 'manual',
+      })
+    ).status,
+    401
+  )
+  if (process.env.AWARENESS_INSTALL_TEST === '1') {
+    await verifyApplication(archive, d.id, d.config.title)
+  }
+  const appFolder = 'main:awareness-plugins/app-' + d.id + '/'
+  const appManifest = JSON.parse(git('--git-dir', remote, 'show', appFolder + 'manifest.json'))
+  assert.equal(appManifest.spec.id, d.id)
+  assert.equal(appManifest.version, 1)
+  assert.equal(appManifest.flows[0].id, d.config.bindings[0].flow)
+  assert.equal(
+    JSON.parse(git('--git-dir', remote, 'show', appFolder + 'package.json')).name,
+    '@awareness/app-' + d.id
+  )
+  assert.match(git('--git-dir', remote, 'show', appFolder + 'index.mjs'), /runtime\.mjs/)
+  assert.match(git('--git-dir', remote, 'show', appFolder + 'cordis.patch.yml'), /connection, llm/)
+  const assets = JSON.parse(git('--git-dir', remote, 'show', appFolder + 'assets.json'))
+  assert.deepEqual(assets.plugins.map((p) => p.spec.id).sort(), ['arrival', 'register'])
+  assert.ok(assets.plugins.every((p) => p.code && !p.tests))
+  await post({ type: 'applicationSync', id: d.id, version: 1 })
+  await settled()
+  assert.equal(git('--git-dir', remote, 'rev-list', '--count', 'main'), '4')
+  console.log('应用发布与插件共用仓库，重复同步未生成多余提交')
   async function create(text, kind = 'source', target = '', auto = false) {
     const w = await builder({ type: 'open', kind, target })
     let state = await builder({ type: 'chat', id: w.id, text, auto, model: 'dsh:default' })
@@ -580,13 +690,13 @@ try {
     git('-C', checkout, 'push', '-q', 'origin', 'main')
   }
   commit('README.md', 'kept')
-  const fetched = await builder(await create('远程查询'))
+  const fetched = await releaseLatest(await builder(await create('远程查询')))
   assert.equal(fetched.pending, 0, fetched.problem)
   assert.equal(git('--git-dir', remote, 'show', 'main:README.md'), 'kept')
   git('-C', checkout, 'pull', '-q', '--ff-only')
   commit('awareness-plugins/source-stock/plugin.json', '\n')
   const external = git('--git-dir', remote, 'rev-parse', 'main')
-  const conflict = await builder(await create('远程收货', 'process'))
+  const conflict = await releaseLatest(await builder(await create('远程收货', 'process')))
   assert.equal(conflict.pending, 1)
   assert.match(conflict.problem, /独立修改/)
   assert.equal(git('--git-dir', remote, 'rev-parse', 'main'), external)
@@ -618,7 +728,7 @@ try {
     .waitFor({ timeout: 2500 })
     .catch(() => {})
   await snap('canvas')
-  await button('设置').click()
+  await openSettings(page)
   await button('跟随系统').click()
   await page.keyboard.press('Escape')
   await page.emulateMedia({ colorScheme: 'dark' })
@@ -653,6 +763,7 @@ try {
   await stop()
   await start(false)
   assert.equal((await api.post(path, { data: { type: 'status' } })).status(), 404)
+  assert.equal((await api.post(apiRoot + '/studio', { data: { type: 'catalog' } })).status(), 404)
   const history = await post({ type: 'history', id: d.id, version: 1 }, false)
   assert.equal(history[0].state, 'review')
   await post({ type: 'decision', id: d.id, version: 1, run: history[0].id, yes: true }, false)

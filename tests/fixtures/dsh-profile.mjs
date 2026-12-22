@@ -1,5 +1,5 @@
 // 只在临时 profile 中发布应用，切换管理面并真实重启 DSH。
-import { mkdtempSync, readFileSync, existsSync } from 'node:fs'
+import { writeFileSync, mkdtempSync, readFileSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { spawn } from 'node:child_process'
@@ -8,7 +8,14 @@ import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { DatabaseSync } from 'node:sqlite'
 import assert from 'node:assert/strict'
+import { nativeWeb } from './native-web.mjs'
 import { request } from 'playwright'
+
+export async function openSettings(page) {
+  const settings = page.getByText('设置', { exact: true })
+  if (!(await settings.isVisible())) await page.getByText('更多', { exact: true }).last().click()
+  await settings.click()
+}
 
 export async function launchTestProfile(fixtures = false) {
   const dir = mkdtempSync(join(tmpdir(), 'awareness-graph-'))
@@ -19,8 +26,25 @@ export async function launchTestProfile(fixtures = false) {
   server.close()
   const base = 'http://localhost:' + port
   const entry = join(dir, 'harness/runtime/awareness-' + port + '.url')
+  const native =
+    process.env.AWARENESS_INSTALL_TEST === '1' && !fixtures ? nativeWeb(dir, base) : undefined
+  if (native) {
+    // 无模型场景需保留空目录，关闭首次启动时会阻挡画布操作的配置向导。
+    writeFileSync(
+      native.patch,
+      '- ' +
+        JSON.stringify(native.workspace) +
+        '\n- id: ui-settings-models\n  name: "@deepseek-ai/dsh-client-ui-settings-models"\n  config: {credentialOnboarding: false}\n'
+    )
+    native.install()
+  }
+  const apiRoot = native?.apiRoot ?? '/api'
   let child, api
   async function start(studio) {
+    if (native) {
+      api = await native.start(studio)
+      return
+    }
     child = spawn('bash', ['scripts/serve.sh'], {
       env: {
         ...process.env,
@@ -53,6 +77,7 @@ export async function launchTestProfile(fixtures = false) {
     throw Error('DSH 启动超时')
   }
   async function stop() {
+    if (native) return native.stop()
     await api?.dispose()
     if (child?.exitCode === null && child.signalCode === null) {
       const until = once(child, 'exit')
@@ -61,13 +86,13 @@ export async function launchTestProfile(fixtures = false) {
     }
   }
   async function post(data, studio = true) {
-    const res = await api.post(studio ? '/api/studio' : '/api/apps', { data })
+    const res = await api.post(apiRoot + (studio ? '/studio' : '/apps'), { data })
     const body = await res.json()
     if (!res.ok()) throw Error(body.error || '请求失败')
     return body.result
   }
   const inspect = (fn) => {
-    const db = new DatabaseSync(join(dir, 'awareness.sqlite'), { readOnly: true })
+    const db = new DatabaseSync(join(native?.data ?? dir, 'awareness.sqlite'), { readOnly: true })
     try {
       return fn(db)
     } finally {
@@ -77,6 +102,9 @@ export async function launchTestProfile(fixtures = false) {
   return {
     start,
     stop,
+    apiRoot,
+    profilePatch: native?.patch ?? join(dir, 'harness/profiles/awareness/cordis.patch.yml'),
+    modelId: native ? 'agent-default-model' : 'agent-model-selection',
     post,
     inspect,
     dir,

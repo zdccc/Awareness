@@ -123,14 +123,10 @@ export type Proposal = {
   checks?: Checks
 }
 export type Revision = { seq: number; plugin: Release }
-export type Remote = { url: string; branch: string }
-export type Snapshot = {
-  history: Revision[]
-  remote: Remote | null
-  pending: number
-  commit: string
-  problem: string
-}
+export type Snapshot = Pick<
+  import('../../shared/repository').RepositoryStatus,
+  'remote' | 'pending' | 'commit' | 'problem'
+> & { history: Revision[] }
 export type Message = { role: 'user' | 'assistant'; text: string }
 import type {
   AskUserQuestionItem,
@@ -170,24 +166,6 @@ export const turn = z.strictObject({
   text: z.string().trim().min(1).max(12000),
   auto: z.boolean().default(false),
 })
-export const remote = z.strictObject({
-  url: z
-    .string()
-    .trim()
-    .regex(
-      /^(?:https:\/\/github\.com\/|git@github\.com:)[a-zA-Z0-9][a-zA-Z0-9-]{0,38}\/[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,99}$/
-    ),
-  branch: z
-    .string()
-    .trim()
-    .regex(/^[a-zA-Z0-9][a-zA-Z0-9._/-]{0,99}$/)
-    .refine(
-      (v) =>
-        v !== 'HEAD' &&
-        !v.includes('..') &&
-        v.split('/').every((s) => s && !s.startsWith('.') && !s.endsWith('.') && !s.endsWith('.lock'))
-    ),
-})
 export const command = z.discriminatedUnion('type', [
   turn,
   z.strictObject({
@@ -216,8 +194,6 @@ export const command = z.discriminatedUnion('type', [
 
   z.strictObject({ type: z.literal('remove'), id, name: filename }),
   z.strictObject({ type: z.literal('status') }),
-  z.strictObject({ type: z.literal('sync') }),
-  z.strictObject({ type: z.literal('configure'), remote: remote.nullable() }),
   z.strictObject({
     type: z.literal('deploy'),
     id,

@@ -2,17 +2,17 @@ import { installProviders } from './fixtures/declared-plugins.mjs'
 import { existsSync, rmSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { launchTestProfile } from './fixtures/dsh-profile.mjs'
-const { start, stop, api, post, inspect, dir, base } = await launchTestProfile()
+const { start, stop, api, post, inspect, dir, base, apiRoot } = await launchTestProfile()
 // 在真实 DSH、空数据目录和默认插件清单下验收，隔离目录内创建的记录随测试结束移除。
 import { chromium } from 'playwright'
 import { resolve } from 'node:path'
 
 let browser
 async function assertEmpty() {
-  const health = await (await api.get('/api/health')).json()
+  const health = await (await api.get(apiRoot + '/health')).json()
   assert.equal(health.mode, 'core')
   assert.equal(health.modelConfigured, false)
-  const state = await (await api.get('/api/state')).json()
+  const state = await (await api.get(apiRoot + '/state')).json()
   for (const field of ['solutions', 'services', 'tasks', 'logs', 'events', 'pending'])
     assert.deepEqual(state[field], [])
   const info = await post({ type: 'diagnostics' })
@@ -37,7 +37,7 @@ async function assertEmpty() {
   )
   assert.ok(info.catalog.views.length > 0)
   for (const [k, v] of Object.entries(info.catalog)) if (k !== 'views') assert.equal(v.length, 0, k)
-  assert.equal((await api.post('/api/command', { data: { type: 'simulate' } })).status(), 404)
+  assert.equal((await api.post(apiRoot + '/command', { data: { type: 'simulate' } })).status(), 404)
   await assert.rejects(post({ type: 'draft', kind: 'page', prompt: '生成草稿' }), /未接入模型/)
 }
 async function openBrowser() {

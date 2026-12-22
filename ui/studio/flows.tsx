@@ -1,7 +1,9 @@
+import { FlowAssistant } from './flow-assistant'
+import { FlowInputs } from './flow-inputs'
 import { FlowMap, Conditions, SkipRule } from './canvas'
 import { type StudioData, type FlowPreview, ruleFields } from '../../shared/platform'
 import { Draft } from './draft'
-import { useRef, useState } from 'react'
+import { useLayoutEffect, useRef, useState } from 'react'
 import { NodeEditor, createNode, queries as compatibleQueries } from './calculation'
 import { bypass, editableEdges, wired, insert, ROOT, type Placement } from '../../shared/flow-graph'
 import { nodeFields, type Calculation } from '../../shared/platform'
@@ -15,10 +17,12 @@ import {
   Plus,
   Play,
   GripVertical,
+  Trash2,
   ArrowUp,
   ArrowDown,
   X,
   GitBranch,
+  Sparkles,
 } from 'lucide-react'
 import {
   type Flow,
@@ -65,9 +69,12 @@ function Edit({ initial }: { initial: Flow }) {
   const [f, set] = useState(initial)
   const [active, setActive] = useState(initial.nodes?.[0]?.id ?? initial.steps[0]?.id ?? '!input')
   const [trial, testing] = useState(false)
+  const [ai, showAI] = useState(false)
+  const [generating, lock] = useState(false)
   const inspector = useRef<HTMLElement>(null)
-  function select(id: string) {
+  function select(id: string, assistant = false) {
     setActive(id)
+    showAI(assistant)
     const panel = inspector.current
     if (panel && panel.offsetWidth === panel.parentElement?.clientWidth)
       requestAnimationFrame(() => panel.scrollIntoView({ block: 'start' }))
@@ -76,10 +83,12 @@ function Edit({ initial }: { initial: Flow }) {
   const past = useRef<{ flow: Flow; active: string }[]>([])
   const future = useRef<{ flow: Flow; active: string }[]>([])
   function patch(v: Partial<Flow>) {
+    commit({ ...f, ...v })
+  }
+  function commit(next: Flow) {
     past.current.push({ flow: f, active })
     if (past.current.length > 60) past.current.shift()
     future.current = []
-    const next = { ...f, ...v }
     if (next.builderEdges) {
       const ids = editableEdges(next)
       next.builderEdges = Object.fromEntries(
@@ -305,17 +314,24 @@ function Edit({ initial }: { initial: Flow }) {
           />
         </div>
         <div className="st-actions">
-          <button title={problem} disabled={!!problem || busy} onClick={() => testing(true)}>
+          <button
+            title={problem}
+            disabled={!!problem || busy || generating}
+            onClick={() => testing(true)}
+          >
             <Play size={15} />
             试跑草稿
           </button>
-          <button disabled={!f.title.trim() || busy || missingOp} onClick={() => persist(true)}>
+          <button
+            disabled={!f.title.trim() || busy || generating || missingOp}
+            onClick={() => persist(true)}
+          >
             保存草稿
           </button>
           <button
             className="primary"
             title={problem}
-            disabled={!!problem || busy}
+            disabled={!!problem || busy || generating}
             onClick={() => persist(false)}
           >
             保存流程模板
@@ -336,6 +352,11 @@ function Edit({ initial }: { initial: Flow }) {
             remove={removeSelected}
             history={{ undo: !!past.current.length, redo: !!future.current.length, travel }}
           />
+          {!count && !ai && !generating && (
+            <button className="wf-suggest" onClick={() => select(active, true)}>
+              <Sparkles size={16} />用 AI 生成流程
+            </button>
+          )}
           {problem && count > 0 && (
             <div className="wf-feedback">
               <Info size={16} />
@@ -345,29 +366,45 @@ function Edit({ initial }: { initial: Flow }) {
         </div>
         <aside ref={inspector} className="wf-inspector" aria-label="工作流属性">
           <div className="wf-tabs">
-            <button aria-pressed={inputTab} onClick={() => select('!input')}>
+            <button aria-pressed={!ai && inputTab} onClick={() => select('!input')}>
               <Database size={15} />
               输入
             </button>
-            <button aria-pressed={settingsTab} onClick={() => select('!gate')}>
+            <button aria-pressed={!ai && settingsTab} onClick={() => select('!gate')}>
               <SlidersHorizontal size={15} />
               规则
             </button>
             <button
-              aria-pressed={!settingsTab && !inputTab}
+              aria-pressed={!ai && !settingsTab && !inputTab}
               onClick={() => select(nodes[0]?.id ?? f.steps[0]?.id ?? '!steps')}
             >
               <GitBranch size={15} />
               节点 {count}
             </button>
+            <button aria-pressed={ai} onClick={() => select(active, true)}>
+              <Sparkles size={15} />
+              {generating ? '绘制中' : 'AI 绘图'}
+            </button>
           </div>
-          <div className="wf-properties" key={active}>
+          <FlowAssistant
+            flow={f}
+            selected={active}
+            visible={ai}
+            loading={generating}
+            lock={lock}
+            apply={(next) => {
+              commit(next)
+              if (![...(next.nodes ?? []), ...next.steps].some((n) => n.id === active))
+                setActive('!input')
+            }}
+          />
+          <div className="wf-properties" hidden={ai} key={active}>
             {inputTab && (
               <Box title="工作流输入">
                 <Choices
                   label="输入来源"
                   value={source}
-                  empty="当前字段结构"
+                  empty={source ? undefined : '自定义参数'}
                   items={[
                     { id: '!standard', title: '通用事项' },
                     ...d.catalog.sources,
@@ -404,21 +441,18 @@ function Edit({ initial }: { initial: Flow }) {
                     ? '更换输入会重置参数映射和字段条件。'
                     : '这里仅复用字段。事件订阅在应用发布时配置。'}
                 </small>
-                <div className="wf-fields">
-                  {names(f.fields).map(({ id, title }) => (
-                    <div key={id}>
-                      <span>
-                        {title}
-                        <small>{id}</small>
-                      </span>
-                      <small>
-                        {{ string: '文本', number: '数值', boolean: '布尔' }[f.fields[id].type]} ·{' '}
-                        {f.fields[id].optional ? '可选' : '必填'}
-                      </small>
-                    </div>
-                  ))}
-                  {!Object.keys(f.fields).length && <small>此流程无需输入</small>}
-                </div>
+                <FlowInputs
+                  flow={f}
+                  queries={d.catalog.queries}
+                  change={(fields) => {
+                    const next = ruleFields({ ...f, fields })
+                    patch({
+                      fields,
+                      inputFrom: undefined,
+                      modelFields: f.modelFields?.filter((k) => next[k]?.modelReadable),
+                    })
+                  }}
+                />
                 <Choices
                   label="补充查询"
                   value={f.lookup}
@@ -751,7 +785,18 @@ function Launch({ op, close }: { op: Operation; close: () => void }) {
   )
 }
 export function Flows({ id }: { id?: string }) {
-  const { data: d } = useStudio()
+  const { data: d, save, busy } = useStudio()
+  const [removal, confirmRemoval] = useState<{ flow: Flow; draft: boolean; original?: string }>()
+  const dialog = useRef<HTMLDialogElement>(null)
+  useLayoutEffect(() => {
+    const popup = dialog.current
+    if (!removal || !popup) return
+    popup.showModal()
+    return () => popup.close()
+  }, [removal])
+  const closeRemoval = () => {
+    if (!busy) confirmRemoval(undefined)
+  }
   const [op, choose] = useState<Operation>()
   if (id?.startsWith('from-')) {
     const source = processOperations(d).find((o) => o.id === id.slice(5) && o.id !== 'response.request')
@@ -845,6 +890,16 @@ export function Flows({ id }: { id?: string }) {
                     </button>
                   )}
                   <button onClick={() => link('flows', f.id)}>编辑流程</button>
+                  {(draft || !d.packages.some((p) => p.capabilities.flows.includes(f.id))) && (
+                    <button
+                      className="wf-delete"
+                      disabled={busy}
+                      onClick={() => confirmRemoval({ flow: f, draft, original: template?.title })}
+                    >
+                      <Trash2 size={14} />
+                      {draft ? '删除草稿' : '删除模板'}
+                    </button>
+                  )}
                 </div>
               </Box>
             )
@@ -852,6 +907,38 @@ export function Flows({ id }: { id?: string }) {
         )}
       </div>
       {op && <Launch op={op} close={() => choose(undefined)} />}
+      {removal && (
+        <dialog
+          ref={dialog}
+          className="wf-confirm"
+          aria-labelledby="wf-confirm-title"
+          aria-describedby="wf-confirm-message"
+          onCancel={(event) => {
+            event.preventDefault()
+            closeRemoval()
+          }}
+        >
+          <h2 id="wf-confirm-title">{removal.draft ? '删除草稿' : '删除模板'}</h2>
+          <p id="wf-confirm-message">确定删除「{removal.flow.title}」吗？此操作无法撤销。</p>
+          {removal.draft && removal.original && <p>已保存的模板「{removal.original}」会保留。</p>}
+          <div className="st-actions">
+            <button disabled={busy} onClick={closeRemoval}>
+              取消
+            </button>
+            <button
+              className="wf-confirm-delete"
+              disabled={busy}
+              onClick={async () => {
+                const { flow, draft } = removal
+                await save({ type: 'deleteFlow', flow, draft }, draft ? '已删除草稿' : '已删除流程模板')
+                confirmRemoval(undefined)
+              }}
+            >
+              确认删除
+            </button>
+          </div>
+        </dialog>
+      )}
     </>
   )
 }
